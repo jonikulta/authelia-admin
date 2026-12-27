@@ -1,0 +1,9 @@
+node_modules/
+public/app.*
+state/
+config/
+secrets/
+.env
+test-results/
+
+.runtime/

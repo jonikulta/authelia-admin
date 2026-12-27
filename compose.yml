@@ -1,0 +1,82 @@
+name: authelia-admin
+
+x-hardening: &hardening
+  init: true
+  user: "${PANEL_UID:-1000}:${PANEL_GID:-1000}"
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 96
+
+services:
+  authelia-admin:
+    <<: *hardening
+    image: ${AUTHELIA_ADMIN_IMAGE:-authelia-admin:0.1.0}
+    pull_policy: ${PANEL_PULL_POLICY:-never}
+    depends_on: [authelia-control]
+    networks: [service-network, control]
+    ports:
+      - "127.0.0.1:${PANEL_PORT:-8080}:8080"
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid,nodev,mode=1777
+    environment:
+      ORIGIN: ${ORIGIN:-http://127.0.0.1:${PANEL_PORT:-8080}}
+      PASSWORD_FILE: ${PASSWORD_FILE-/run/secrets/panel_password}
+      PANEL_PASSWORDLESS: "${PANEL_PASSWORDLESS:-false}"
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+      ADMIN_USERS: ${ADMIN_USERS:-}
+      AUTH_DOMAIN: ${AUTH_DOMAIN:-}
+      ISSUER: ${ISSUER:-}
+      VALUES_FILES: ${VALUES_FILES:-}
+      CONFIG_FILES: ${CONFIG_FILES:-configuration.yml}
+      KEEP: ${KEEP:-30}
+      LOG_FILE: ${LOG_FILE:-}
+      READINESS_URL: ${READINESS_URL:-}
+      CONTROL_URL: http://authelia-control:8081
+    secrets: [panel_password, storage_key, control]
+    volumes:
+      - type: bind
+        source: ${CONFIG_PATH:-./config}
+        target: /config
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${STATE_PATH:-./.runtime/state}
+        target: /state
+        bind:
+          create_host_path: false
+
+  authelia-control:
+    <<: *hardening
+    image: ${AUTHELIA_ADMIN_IMAGE:-authelia-admin:0.1.0}
+    pull_policy: ${PANEL_PULL_POLICY:-never}
+    command: ["node", "server/proxy.js"]
+    healthcheck:
+      disable: true
+    networks: [control]
+    environment:
+      TARGET: ${TARGET:-authelia}
+    secrets: [control]
+    group_add: ["${DOCKER_GID:-65534}"]
+    volumes:
+      - type: bind
+        source: ${SOCKET_PATH:-/var/run/docker.sock}
+        target: /var/run/docker.sock
+        read_only: true
+        bind:
+          create_host_path: false
+
+networks:
+  service-network:
+    external: true
+  control:
+    internal: true
+
+secrets:
+  panel_password:
+    file: ${PANEL_SECRETS:-./.runtime/secrets}/panel_password
+  storage_key:
+    file: ${PANEL_SECRETS:-./.runtime/secrets}/storage_key
+  control:
+    file: ${PANEL_SECRETS:-./.runtime/secrets}/control
