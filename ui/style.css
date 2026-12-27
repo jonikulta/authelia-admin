@@ -550,6 +550,29 @@ nav a[aria-current] {
   margin-left: auto;
   color: var(--text);
 }
+.panel-version {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  padding: 12px 18px;
+  margin-bottom: 18px;
+  font-size: 13px;
+}
+.panel-version > .row {
+  flex-wrap: wrap;
+}
+.panel-version > .row:last-child {
+  margin-left: auto;
+  gap: 8px 16px;
+}
+.panel-version a {
+  gap: 3px;
+  min-height: 36px;
+}
+.panel-version [role=status]:empty {
+  display: none;
+}
 .recent {
   overflow: hidden;
 }

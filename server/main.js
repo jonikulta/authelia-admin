@@ -19,7 +19,7 @@ import {
   validate,
 } from './config.js'
 import { clientIcons } from './icons.js'
-import { status, logs, logCheckpoint, readiness, restart } from './runtime.js'
+import { adminVersion, checkUpdates, status, logs, logCheckpoint, readiness, restart } from './runtime.js'
 
 const env = process.env
 const names = [...(env.CONFIG_FILES || 'configuration.yml').split(','), ...valuesFiles]
@@ -99,6 +99,7 @@ function recovery(history) {
 }
 async function action(op, p, session) {
   const { user } = session
+  if (op === 'check-updates') return checkUpdates()
   if (op === 'clear-logs') {
     check(p.confirm === true, 'Confirm clearing live logs')
     const next = logCheckpoint()
@@ -134,6 +135,7 @@ async function action(op, p, session) {
     return {
       user,
       passwordless,
+      adminVersion,
       csrf: session.csrf,
       origin,
       issuer: env.ISSUER,

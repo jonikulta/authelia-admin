@@ -34,24 +34,24 @@ docker pull jonikulta/authelia-control:latest
 
 **Before your first production apply**, [check file access after an Authelia restart](DEPLOY.md#check-file-access-after-apply). The wizard checks current permissions. A restart can change ownership and leave the console unable to read the configuration even when Authelia is healthy.
 
-The [control image](https://hub.docker.com/r/jonikulta/authelia-control/tags) starts the proxy on port 8081 on a private network. Only the control container mounts the Docker socket. To pin the current release, replace `latest` with `0.1.1` for both images in the pull commands and `.env`.
+The [control image](https://hub.docker.com/r/jonikulta/authelia-control/tags) starts the proxy on port 8081 on a private network. Only the control container mounts the Docker socket. To pin the current release, replace `latest` with `0.1.2` for both images in the pull commands and `.env`.
 
 See the [example Compose file](examples/docker-compose.example.yml) for a deployment that pulls both images on every `docker compose up`. Follow the [example instructions](DEPLOY.md#example-compose-deployment) to connect it to an existing Authelia container.
 
 ## Build and distribute
 
-Build both images from the project root. For a local deployment, set `AUTHELIA_ADMIN_IMAGE=authelia-admin:0.1.1`, `AUTHELIA_CONTROL_IMAGE=authelia-control:0.1.1` and `PANEL_PULL_POLICY=never` in `.env`.
+Build both images from the project root. For a local deployment, set `AUTHELIA_ADMIN_IMAGE=authelia-admin:0.1.2`, `AUTHELIA_CONTROL_IMAGE=authelia-control:0.1.2` and `PANEL_PULL_POLICY=never` in `.env`.
 
 ```sh
-docker build --target panel -t authelia-admin:0.1.1 .
-docker build --target control -t authelia-control:0.1.1 .
+docker build --target panel -t authelia-admin:0.1.2 .
+docker build --target control -t authelia-control:0.1.2 .
 ```
 
 To publish a release, sign in to a Docker Hub namespace you control. Check that the pinned validator matches the supported Authelia release. Include the `latest` tags when promoting the release.
 
 ```sh
 export NAMESPACE=jonikulta
-export VERSION=0.1.1
+export VERSION=0.1.2
 docker buildx build --target panel --build-arg ADMIN_VERSION="$VERSION" \
   -t "$NAMESPACE/authelia-admin:$VERSION" -t "$NAMESPACE/authelia-admin:latest" --push .
 docker buildx build --target control --build-arg ADMIN_VERSION="$VERSION" \
@@ -82,6 +82,10 @@ Node 22 runs both processes. The proxy uses only built-in HTTP and crypto APIs. 
 
 Keyboard shortcuts work outside text editors and dialogs. Press 1–9 for sidebar destinations, V for validation, / for log search, and Escape to close an open dialog. YAML Studio uses Ctrl/Cmd+S to stage the active file. Touch users can use the reorder handle or the adjacent move controls.
 
+### Check the panel version
+
+**Overview** shows the running Authelia Admin version and links to [GitHub](https://github.com/jonikulta/authelia-admin). Select **Check for updates** to compare it with stable panel tags on Docker Hub. This makes an outbound request from the panel to `hub.docker.com` only when clicked. It sends no configuration or credentials and installs nothing.
+
 ### Generate an OIDC client password
 
 When adding or editing a confidential client, open **Generate a secret hash** and select **Generate password**. The browser generates a random 64-character password and sends it to the panel for bcrypt hashing. The editor fills in **Hashed secret** automatically.
@@ -102,6 +106,7 @@ Send JSON via `POST /api/{operation}` with the exact configured Origin. The brow
 | `undo` | Revision pair plus `{ticket,confirm:true}` | Restore the previous staged files or clear the first edit. |
 | `recheck` | `{id}` from `state.recovery` | Check the target's readiness without restarting it. |
 | `discard` | Revision pair | Remove the current user's draft. |
+| `check-updates` | `{}` | Latest stable panel version and whether an update is available. |
 | `hash` | `{secret}` | bcrypt digest of a random 32–72 byte client secret. Save the original in the client's secret store. |
 | `simulate` | `{domain,method,subject,ip,resource,query}` | Matching zero-based index and policy, or `{inconclusive:true}`. Index −1 means the default policy applied. |
 | `save-simulation`, `remove-simulation` | Revision pair plus simulation fields, `name`, `expected` and optional existing `id` to update. To remove, supply the revision pair and `id`. | Updated list of saved requests in `simulations`, also available from `state`. Updating a request replaces its ID. |
@@ -158,7 +163,7 @@ The browser test signs in and visits all views at desktop and phone widths, chec
 
 ### Real container lifecycle
 
-After building both images locally, run `AUTHELIA_CONTROL_IMAGE=authelia-control:0.1.1 python3 test/staging.py` from this directory on a Linux test host with a local Docker Engine. This opt-in test needs Docker access and uses the bundled proxy with its socket mount. The fixture runs a separate instance using the image's bundled Authelia binary, a disabled synthetic account and unique random secrets. The test creates a private network, publishes zero ports, applies a theme edit, verifies a new start timestamp and HTTP readiness, waits out the restart cooldown and restores the previous YAML. It checks creation of both recovery snapshots. Expect about 80 seconds. The cleanup targets only the randomly named test services and network.
+After building both images locally, run `AUTHELIA_CONTROL_IMAGE=authelia-control:0.1.2 python3 test/staging.py` from this directory on a Linux test host with a local Docker Engine. This opt-in test needs Docker access and uses the bundled proxy with its socket mount. The fixture runs a separate instance using the image's bundled Authelia binary, a disabled synthetic account and unique random secrets. The test creates a private network, publishes zero ports, applies a theme edit, verifies a new start timestamp and HTTP readiness, waits out the restart cooldown and restores the previous YAML. It checks creation of both recovery snapshots. Expect about 80 seconds. The cleanup targets only the randomly named test services and network.
 
 ### Application icons
 

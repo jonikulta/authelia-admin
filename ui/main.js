@@ -476,6 +476,12 @@ function overview() {
  <section class="card instance"><header class="between"><h2>Instance details</h2>${status()}</header>
  ${details.map(([k, v]) => '<div class="between"><span>' + k + '</span><b>' + h(v) + '</b></div>').join('')}
  <button data-page="backups" class="between">${icon('Archive')}Last backup <strong>${latest ? age(latest.time) + ' ago' : 'None yet'}</strong>${icon('ChevronRight', 14)}</button></section></div>
+ <section class="card panel-version" aria-label="Panel updates">
+   <div class="row"><strong>Authelia Admin</strong><span class="mono muted">${h(s.adminVersion.replace(/^(?=\d)/, 'v'))}</span></div>
+   <span role="status" class="muted">${h(s.updateMessage || '')}</span>
+   <div class="row"><a class="row accent" href="https://github.com/jonikulta/authelia-admin" target="_blank" rel="noopener noreferrer">GitHub ${icon('ArrowUpRight', 15)}</a>
+   <button data-do="check-updates" ${s.checking ? 'disabled' : ''}>${icon('RefreshCw', 15)}Check for updates</button></div>
+ </section>
  <section class="card recent"><header class="between"><h2>Recent events</h2><button class="quiet accent" data-page="logs">View logs ${icon('ArrowRight', 15)}</button></header>
  ${events.length ? '<div class="event-head"><span>Time</span><span>Level</span><span>Message</span><span>OIDC client ID</span></div>' + events.slice(0, 6).map(eventRow).join('') : empty(source === 'Loading' ? 'Loading events…' : source === 'Unavailable' ? 'Log source unavailable' : 'No recent events')}</section>`
 }
@@ -862,6 +868,26 @@ document.addEventListener('click', async (e) => {
             '</nav>' +
             (s.passwordless ? '' : '<button data-do="logout">Sign out</button>'),
         )
+      case 'check-updates': {
+        const state = s
+        if (state.checking) return
+        function update(message, checking) {
+          state.updateMessage = message
+          state.checking = checking
+          if (s !== state || page !== 'overview') return
+          $('.panel-version [role=status]').textContent = message
+          $('[data-do=check-updates]').disabled = checking
+        }
+        update('Checking Docker Hub…', true)
+        try {
+          const { latest, available } = await api(op)
+          if (available === null) update('Latest release: v' + latest, false)
+          else update(available ? 'Update available: v' + latest : 'Up to date', false)
+        } catch (error) {
+          update(error.message, false)
+        }
+        return
+      }
       case 'refresh':
         close()
         return load()

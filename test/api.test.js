@@ -182,6 +182,8 @@ test('passwordless state creates a session and keeps origin and CSRF checks', as
   await request('state', {}, 403, { origin: 'https://other.example.org' })
   await request('backup', {}, 401)
   const initial = await request('state', {}, 200, { 'remote-user': 'operator' })
+  assert.match(initial.adminVersion, /^\d+\.\d+\.\d+$/)
+  await request('check-updates', {}, 403, { 'x-csrf-token': '' })
   assert.equal(initial.passwordless, true)
   assert.equal(initial.user, 'passwordless')
   await request('backup', {}, 403, { 'x-csrf-token': '' })

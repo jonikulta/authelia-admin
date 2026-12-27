@@ -179,6 +179,16 @@ try {
     for (const name of await page.locator('aside nav a').evaluateAll((nodes) => nodes.map((a) => a.hash))) {
       await page.evaluate((hash) => (location.hash = hash), name)
       await page.locator('aside nav a[aria-current][href="' + name + '"]').waitFor({ state: 'attached' })
+      if (name === '#overview') {
+        const panel = page.locator('.panel-version')
+        assert.match(await panel.innerText(), /v\d+\.\d+\.\d+/)
+        assert.equal(await panel.locator('a').getAttribute('href'), 'https://github.com/jonikulta/authelia-admin')
+        await page.route('**/api/check-updates', (route) =>
+          route.fulfill({ json: { latest: '0.12.3', available: true } }),
+        )
+        await panel.getByRole('button', { name: 'Check for updates' }).click()
+        await panel.getByText('Update available: v0.12.3').waitFor()
+      }
       if (name === '#clients') {
         const canvas = page.locator('.ed-mark canvas')
         await canvas.first().waitFor()

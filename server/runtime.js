@@ -5,6 +5,36 @@ import { setTimeout as delay } from 'node:timers/promises'
 const { CONTROL_URL, LOG_FILE, READINESS_URL } = process.env
 const token =
   CONTROL_URL && fs.readFileSync(process.env.CONTROL_TOKEN_FILE || '/run/secrets/control', 'utf8').trim()
+const stableVersion = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
+export const adminVersion =
+  process.env.ADMIN_VERSION ||
+  JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url))).version
+
+export async function checkUpdates(current = adminVersion, request = fetch) {
+  try {
+    const response = await request(
+      'https://hub.docker.com/v2/repositories/jonikulta/authelia-admin/tags/?page_size=100',
+      {
+        signal: AbortSignal.timeout(6000),
+        redirect: 'error',
+      },
+    )
+    if (!response.ok) throw Error()
+    const { results } = await response.json()
+    const versions = results
+      .map(({ name }) => name)
+      .filter((name) => typeof name === 'string' && stableVersion.test(name))
+      .map((name) => name.replace(/^v/, ''))
+    const compare = new Intl.Collator('en', { numeric: true }).compare
+    const latest = versions.sort(compare).at(-1)
+    if (!latest) throw Error()
+    const available = stableVersion.test(current) ? compare(latest, current.replace(/^v/, '')) > 0 : null
+    return { latest, available }
+  } catch {
+    throw Error('Could not check Docker Hub for updates. Try again later.')
+  }
+}
+
 async function control(route) {
   if (!CONTROL_URL) throw Error('Control proxy unavailable')
   const r = await fetch(CONTROL_URL + '/' + route, {
