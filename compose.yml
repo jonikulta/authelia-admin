@@ -49,7 +49,7 @@ services:
 
   authelia-control:
     <<: *hardening
-    image: ${AUTHELIA_ADMIN_IMAGE:-authelia-admin:0.1.0}
+    image: ${AUTHELIA_CONTROL_IMAGE:-${AUTHELIA_ADMIN_IMAGE:-authelia-admin:0.1.0}}
     pull_policy: ${PANEL_PULL_POLICY:-never}
     command: ["node", "server/proxy.js"]
     healthcheck:

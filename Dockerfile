@@ -18,7 +18,15 @@ ENV NODE_ENV=production
 COPY package.json ./
 USER node
 
-# One distributable image. The isolated socket holder runs server/proxy.js.
+FROM runtime AS control
+ARG ADMIN_VERSION=0.1.0
+LABEL org.opencontainers.image.title="Authelia Admin Control" \
+      org.opencontainers.image.version="${ADMIN_VERSION}" \
+      org.opencontainers.image.description="Docker control proxy for one Authelia container"
+COPY server/proxy.js ./server/
+EXPOSE 8081
+CMD ["node", "server/proxy.js"]
+
 FROM runtime AS panel
 ARG ADMIN_VERSION=0.1.0
 LABEL org.opencontainers.image.title="Authelia Admin Panel" \

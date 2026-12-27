@@ -18,6 +18,7 @@ def docker(*args, data=None):
 def main():
     name='panel-test-'+secrets.token_hex(8)
     panel=os.environ.get('AUTHELIA_ADMIN_IMAGE','authelia-admin:0.1.0')
+    control_image=os.environ.get('AUTHELIA_CONTROL_IMAGE',panel)
     socket='/var/run/docker.sock'
     with ExitStack() as stack:
         root=Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='panel-staging-')))
@@ -78,7 +79,7 @@ session:
         target=run('fixture','--no-healthcheck','-v',bind,panel,'authelia','--config','/config/configuration.yml')
         if not docker('inspect','--format','{{.State.Running}}',target)=='true':
             raise RuntimeError('Test target failed startup')
-        control=run('control','-v',token,'-v',socket+':/var/run/docker.sock:ro','--group-add',str(os.stat(socket).st_gid),'-e','TARGET='+target,'--no-healthcheck',panel,'node','server/proxy.js')
+        control=run('control','-v',token,'-v',socket+':/var/run/docker.sock:ro','--group-add',str(os.stat(socket).st_gid),'-e','TARGET='+target,'--no-healthcheck',control_image,'node','server/proxy.js')
         web=run('web','-v',bind,'-v',token,'-v',f'{root}/state:/state','-v',f'{root}/secrets/storage_key:/run/secrets/storage_key:ro','-v',f'{root}/secrets/panel_password:/run/secrets/panel_password:ro','-e','PASSWORD_FILE=/run/secrets/panel_password','-e','ORIGIN=http://127.0.0.1:8080','-e',f'CONTROL_URL=http://{control}:8081','-e',f'READINESS_URL=http://{target}:9091/api/health',panel)
         time.sleep(2)
         for container in [target,control,web]:

@@ -2,45 +2,55 @@
 
 A separate Compose project for one Authelia installation. Start with [deployment and recovery](DEPLOY.md). The existing Authelia service owns the runtime database, users, sessions and signing keys. The panel manages explicitly named configuration files and requests a restart of one target.
 
-## Run the public image
+## Run the public images
 
-The [Docker Hub image](https://hub.docker.com/r/jonikulta/authelia-admin/tags) supports Linux on AMD64 and currently bundles the Authelia 4.39.28 validator. The validator must match your running Authelia release. For another version, see [Match the target](DEPLOY.md#match-the-target).
+The [panel image](https://hub.docker.com/r/jonikulta/authelia-admin/tags) supports Linux on AMD64 and currently bundles the Authelia 4.39.28 validator. The validator must match your running Authelia release. For another version, see [Match the target](DEPLOY.md#match-the-target).
 
-Create or edit `.env` in the project root and set these two entries for both Compose services.
+Create or edit `.env` in the project root and set these entries for both Compose services.
 
 ```dotenv
 AUTHELIA_ADMIN_IMAGE=jonikulta/authelia-admin:latest
+AUTHELIA_CONTROL_IMAGE=jonikulta/authelia-control:latest
 PANEL_PULL_POLICY=never
 ```
 
-On the Docker host with Node.js 22, pull the image before running the [Setup Wizard](DEPLOY.md#setup-wizard). The wizard checks the local image against your running Authelia instance and previews the Compose settings before saving.
+On the Docker host with Node.js 22, pull both images before running the [Setup Wizard](DEPLOY.md#setup-wizard). The wizard checks the panel validator against your running Authelia instance and previews the Compose settings before saving.
 
 ```sh
 docker pull jonikulta/authelia-admin:latest
+docker pull jonikulta/authelia-control:latest
 ./setup.js
 ```
 
-To stay on the current release, use `jonikulta/authelia-admin:0.1.0` in both the pull command and `.env`. For manual setup, follow the [deployment guide](DEPLOY.md#match-the-target).
+The [control image](https://hub.docker.com/r/jonikulta/authelia-control/tags) starts the proxy on port 8081 on a private network. Only the control container mounts the Docker socket. To pin the current release, replace `latest` with `0.1.0` for both images in the pull commands and `.env`.
 
-The web service runs the default command. A second container runs `node server/proxy.js` from the same image on an internal network. Only that container receives Docker socket access. Passwords, keys, configuration and persisted operator data are supplied at deployment.
+See the [example Compose file](examples/docker-compose.example.yml) for a deployment that pulls both images on every `docker compose up`. Follow the [example instructions](DEPLOY.md#example-compose-deployment) to connect it to an existing Authelia container.
 
 ## Build and distribute
 
-To build locally, run `docker build --tag authelia-admin:0.1.0 .` from the project root and set `AUTHELIA_ADMIN_IMAGE=authelia-admin:0.1.0` in `.env`.
-
-For publication, choose a registry you control and a release version. With registry credentials configured, a release maintainer can run the following from this directory. The pinned validator must match the release you intend to support.
+Build both images from the project root. For a local deployment, set `AUTHELIA_ADMIN_IMAGE=authelia-admin:0.1.0`, `AUTHELIA_CONTROL_IMAGE=authelia-control:0.1.0` and `PANEL_PULL_POLICY=never` in `.env`.
 
 ```sh
-export REGISTRY_PATH=jonikulta/authelia-admin
+docker build --target panel -t authelia-admin:0.1.0 .
+docker build --target control -t authelia-control:0.1.0 .
+```
+
+To publish a release, sign in to a Docker Hub namespace you control. Check that the pinned validator matches the supported Authelia release. Include the `latest` tags when promoting the release.
+
+```sh
+export NAMESPACE=jonikulta
 export VERSION=0.1.0
-docker buildx build --build-arg ADMIN_VERSION="$VERSION" --tag "$REGISTRY_PATH:$VERSION" --push .
+docker buildx build --target panel --build-arg ADMIN_VERSION="$VERSION" \
+  -t "$NAMESPACE/authelia-admin:$VERSION" -t "$NAMESPACE/authelia-admin:latest" --push .
+docker buildx build --target control --build-arg ADMIN_VERSION="$VERSION" \
+  -t "$NAMESPACE/authelia-control:$VERSION" -t "$NAMESPACE/authelia-control:latest" --push .
 ```
 
 ## Repository
 
 | Path | Responsibility |
 | --- | --- |
-| `compose.yml`, `Dockerfile` | One image, two isolated non-root processes in separate containers. Frontend assets build once, including local fonts. |
+| `compose.yml`, `Dockerfile` | Separate non-root panel and control images. The panel includes the validator and frontend assets. |
 | `server/main.js` | HTTP API, trusted peer and local sessions, CSRF, per-operator drafts, review and restart orchestration. |
 | `server/config.js` | YAML documents, credential markers, Authelia CLI validation, rule simulation and risk checks. |
 | `server/store.js` | Encrypted state, retention, recovery journal and audit chain. |
@@ -130,7 +140,7 @@ The browser test signs in and visits all views at desktop and phone widths, chec
 
 ### Real container lifecycle
 
-After building the panel image, run `python3 test/staging.py` from this directory on a Linux test host with a local Docker Engine. This opt-in test needs Docker access and uses the bundled proxy with its socket mount. The fixture runs a separate instance using the image's bundled Authelia binary, a disabled synthetic account and unique random secrets. The test creates a private network, publishes zero ports, applies a theme edit, verifies a new start timestamp and HTTP readiness, waits out the restart cooldown and restores the previous YAML. It checks creation of both recovery snapshots. Expect about 80 seconds. The cleanup targets only the randomly named test services and network.
+After building both images locally, run `AUTHELIA_CONTROL_IMAGE=authelia-control:0.1.0 python3 test/staging.py` from this directory on a Linux test host with a local Docker Engine. This opt-in test needs Docker access and uses the bundled proxy with its socket mount. The fixture runs a separate instance using the image's bundled Authelia binary, a disabled synthetic account and unique random secrets. The test creates a private network, publishes zero ports, applies a theme edit, verifies a new start timestamp and HTTP readiness, waits out the restart cooldown and restores the previous YAML. It checks creation of both recovery snapshots. Expect about 80 seconds. The cleanup targets only the randomly named test services and network.
 
 ### Application icons
 

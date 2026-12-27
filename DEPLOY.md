@@ -2,22 +2,47 @@
 
 Run these commands from the project root. This Compose project joins the existing external `service-network`. It expects a separately managed Authelia container and does not create, update or start that service. Test with an isolated target and a separate configuration directory first.
 
-## Pull the public image
+## Pull the public images
 
 For a new installation, copy `.env.example` to `.env` if you want to start from the sample settings. In a new or existing `.env`, set these entries for both the panel and control services.
 
 ```dotenv
 AUTHELIA_ADMIN_IMAGE=jonikulta/authelia-admin:latest
+AUTHELIA_CONTROL_IMAGE=jonikulta/authelia-control:latest
 PANEL_PULL_POLICY=never
 ```
 
-Pull the image on the same Docker daemon you use for setup and Compose. The wizard and Compose use the local copy. To update later, repeat the pull and rerun the wizard to check compatibility before starting the new image.
+Pull both images on the Docker daemon used by Compose. The wizard checks the local panel image. With `PANEL_PULL_POLICY=never`, Compose uses the local copies of both images. Repeat both pulls and rerun the wizard before upgrading.
 
 ```sh
 docker pull jonikulta/authelia-admin:latest
+docker pull jonikulta/authelia-control:latest
 ```
 
-The [public image](https://hub.docker.com/r/jonikulta/authelia-admin/tags) currently targets Linux on AMD64 and includes the Authelia 4.39.28 validator. To pin this release, replace `latest` with `0.1.0` in both `.env` and the pull command. For another Authelia release, [match the target](#match-the-target) before setup.
+The [panel image](https://hub.docker.com/r/jonikulta/authelia-admin/tags) currently targets Linux on AMD64 and includes the Authelia 4.39.28 validator. To pin this release, replace `latest` with `0.1.0` for both images in `.env` and the pull commands. For another Authelia release, [match the target](#match-the-target) before setup.
+
+The [control image](https://hub.docker.com/r/jonikulta/authelia-control/tags) runs the proxy on the private network. Keep the two image versions aligned. Older installations that omit `AUTHELIA_CONTROL_IMAGE` continue to run the proxy from the panel image.
+
+## Example Compose deployment
+
+The [example](examples/docker-compose.example.yml) pulls both `latest` images on each `up`. It connects to an existing Authelia container on a shared Docker network. Use this example as an alternative to the wizard-managed stack.
+
+From the project root, set `TARGET` to the running container name, `CONFIG_PATH` to its absolute host configuration directory and `AUTHELIA_NETWORK` to its Docker network name. Adjust the sample values below. Run as a non-root user with Docker access and [write access to the configuration directory](#files-and-permissions).
+
+```sh
+export TARGET=authelia
+export CONFIG_PATH=/srv/authelia/config
+export AUTHELIA_NETWORK=service-network
+export PANEL_UID=$(id -u)
+export PANEL_GID=$(id -g)
+export DOCKER_GID=$(stat -c %g /var/run/docker.sock)
+./init.sh
+docker compose -f examples/docker-compose.example.yml config --quiet
+docker compose -f examples/docker-compose.example.yml run --rm --no-deps authelia-admin authelia config validate --config /config/configuration.yml
+docker compose -f examples/docker-compose.example.yml up -d --wait
+```
+
+Open `http://127.0.0.1:8080` on the Docker host. Read the password from `.runtime/secrets/panel_password` on a private terminal. Verify the target under **Instance details**. Only the control service mounts the Docker socket. It listens on the internal network at `http://authelia-control:8081`.
 
 ## Setup Wizard
 
@@ -36,7 +61,7 @@ The wizard also runs with `npm run setup`. For a custom socket or split configur
 
 ## Match the target
 
-For manual setup, [pull the public image](#pull-the-public-image) or build a matching image as shown below. Set the target name, absolute configuration directory, image reference and socket group in `.env`. Use your actual UID and GID. Keep the environment file free of credentials. Run `./init.sh` before the first start.
+For manual setup, [pull the public images](#pull-the-public-images) or build a matching image as shown below. Set the target name, absolute configuration directory, image reference and socket group in `.env`. Use your actual UID and GID. Keep the environment file free of credentials. Run `./init.sh` before the first start.
 
 Use the **container name** for `TARGET`. The control service speaks Docker Engine API 1.47. Check the installed server's API range. The build copies the validator from the official Authelia image and checks that its CLI runs under the non-root runtime user. The Dockerfile pins Authelia 4.39.28 by digest. After an Authelia upgrade, pull or build a panel image with the matching validator. [Docker API compatibility](https://docs.docker.com/reference/api/engine/) · [Authelia image layout](https://github.com/authelia/authelia/blob/v4.39.28/Dockerfile) · [Config validation](https://www.authelia.com/reference/cli/authelia/authelia_config_validate/)
 
@@ -59,7 +84,7 @@ export AUTHELIA_IMAGE=$(docker image inspect --format '{{index .RepoDigests 0}}'
 docker build --build-arg AUTHELIA_IMAGE -t authelia-admin:0.1.0 .
 ```
 
-Set `AUTHELIA_ADMIN_IMAGE=authelia-admin:0.1.0` and `PANEL_PULL_POLICY=never` in `.env` for the local build. For locally built images without repository digests, supply a matching trusted image explicitly. `SOCKET_PATH` selects another Unix socket, including a dedicated rootless daemon.
+Set `AUTHELIA_ADMIN_IMAGE=authelia-admin:0.1.0` and `PANEL_PULL_POLICY=never` in `.env` for the local build. Keep the pulled control image or build it with `docker build --target control -t authelia-control:0.1.0 .` and set `AUTHELIA_CONTROL_IMAGE=authelia-control:0.1.0`. For locally built images without repository digests, supply a matching trusted image explicitly. `SOCKET_PATH` selects another Unix socket, including a dedicated rootless daemon.
 
 ## Files and permissions
 

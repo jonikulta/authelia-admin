@@ -1,0 +1,78 @@
+# Run from the repository root with an existing Authelia container.
+# Set CONFIG_PATH to its absolute host configuration directory and TARGET
+# to its container name. See DEPLOY.md for credentials and network setup.
+name: authelia-admin
+
+x-hardening: &hardening
+  init: true
+  user: "${PANEL_UID:-1000}:${PANEL_GID:-1000}"
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 96
+
+services:
+  authelia-admin:
+    <<: *hardening
+    image: jonikulta/authelia-admin:latest
+    pull_policy: always
+    depends_on: [authelia-control]
+    networks: [service-network, control]
+    ports:
+      - "127.0.0.1:${PANEL_PORT:-8080}:8080"
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid,nodev,mode=1777
+    environment:
+      ORIGIN: ${ORIGIN:-http://127.0.0.1:${PANEL_PORT:-8080}}
+      PASSWORD_FILE: /run/secrets/panel_password
+      AUTH_DOMAIN: ${AUTH_DOMAIN:-}
+      ISSUER: ${ISSUER:-}
+      VALUES_FILES: ${VALUES_FILES:-}
+      CONFIG_FILES: ${CONFIG_FILES:-configuration.yml}
+      READINESS_URL: ${READINESS_URL:-}
+      CONTROL_URL: http://authelia-control:8081
+    secrets: [panel_password, storage_key, control]
+    volumes:
+      - type: bind
+        source: ${CONFIG_PATH:?Set CONFIG_PATH to the absolute Authelia configuration directory}
+        target: /config
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${STATE_PATH:-../.runtime/state}
+        target: /state
+        bind:
+          create_host_path: false
+
+  authelia-control:
+    <<: *hardening
+    image: jonikulta/authelia-control:latest
+    pull_policy: always
+    networks: [control]
+    environment:
+      TARGET: ${TARGET:-authelia}
+    secrets: [control]
+    group_add: ["${DOCKER_GID:?Set DOCKER_GID to the Docker socket group ID}"]
+    volumes:
+      - type: bind
+        source: ${SOCKET_PATH:-/var/run/docker.sock}
+        target: /var/run/docker.sock
+        read_only: true
+        bind:
+          create_host_path: false
+
+networks:
+  service-network:
+    external: true
+    name: ${AUTHELIA_NETWORK:-service-network}
+  control:
+    internal: true
+
+secrets:
+  panel_password:
+    file: ${PANEL_SECRETS:-../.runtime/secrets}/panel_password
+  storage_key:
+    file: ${PANEL_SECRETS:-../.runtime/secrets}/storage_key
+  control:
+    file: ${PANEL_SECRETS:-../.runtime/secrets}/control
