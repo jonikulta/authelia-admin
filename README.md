@@ -2,6 +2,16 @@
 
 A separate Compose project for one Authelia installation. Start with [deployment and recovery](DEPLOY.md). The existing Authelia service owns the runtime database, users, sessions and signing keys. The panel manages explicitly named configuration files and requests a restart of one target.
 
+## Screenshots
+
+These screenshots use fictional applications and simulated sign-in events. Select an image to view it at 1920 × 1080.
+
+[![Overview showing instance health, 24 hours of authentication activity and recent events](docs/screenshots/overview.png)](docs/screenshots/overview.png)
+
+| OIDC Clients | Access Control | Live Logs |
+| --- | --- | --- |
+| [![Registered clients, redirect URIs and PKCE requirements](docs/screenshots/oidc-clients.png)](docs/screenshots/oidc-clients.png) | [![A simulated wiki request matching a two-factor rule](docs/screenshots/access-simulation.png)](docs/screenshots/access-simulation.png) | [![Authentication events with severity filters and private mode enabled](docs/screenshots/live-logs.png)](docs/screenshots/live-logs.png) |
+
 ## Run the public images
 
 The [panel image](https://hub.docker.com/r/jonikulta/authelia-admin/tags) supports Linux on AMD64 and currently bundles the Authelia 4.39.28 validator. The validator must match your running Authelia release. For another version, see [Match the target](DEPLOY.md#match-the-target).
