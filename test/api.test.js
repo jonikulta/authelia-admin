@@ -161,6 +161,17 @@ fi
 
 const directAccess = { ADMIN_USERS: '', TRUSTED_PROXIES: '', PASSWORD_FILE: '' }
 
+test('state identifies an unreadable configuration file and recovers on retry', async (t) => {
+  if (process.getuid() === 0) return t.skip('Root can read mode 000 files')
+  const { request, login, config } = await setup(t)
+  await login()
+  fs.chmodSync(config, 0)
+  const { error } = await request('state', {}, 400)
+  assert.equal(error, 'The panel cannot read configuration.yml. Check file ownership and permissions.')
+  fs.chmodSync(config, 0o600)
+  await request('state')
+})
+
 test('passwordless access requires explicit opt-in and rejects proxy restrictions', async (t) => {
   await assert.rejects(setup(t, directAccess), /Configure admin authentication/)
   await assert.rejects(setup(t, { PANEL_PASSWORDLESS: 'true' }), /PANEL_PASSWORDLESS conflicts/)

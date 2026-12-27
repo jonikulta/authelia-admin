@@ -1006,12 +1006,27 @@ body:has(dialog[open]) {
   }
 }
 
-.dialog-body .diff pre {
+.dialog-body pre.diff {
   max-height: 45dvh;
   overflow: auto;
+  padding: 10px 0;
+  white-space: pre;
 }
-.diff {
-  margin-top: 12px;
+.diff > span {
+  vertical-align: top;
+  display: inline-block;
+  min-width: 100%;
+  padding-inline: 12px;
+}
+.diff .green {
+  background: #43d5a514;
+}
+.diff .red {
+  background: #fa7b8914;
+}
+.diff-hunk {
+  color: var(--blue);
+  background: #70abff14;
 }
 html {
   scroll-padding-block: 78px 110px;

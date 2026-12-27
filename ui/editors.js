@@ -530,6 +530,22 @@ async function run(ctx, fn, control) {
     if (control) control.disabled = false
   }
 }
+function secretGenerator(ctx) {
+  return `<div class="ed-secret">
+    <details><summary>Generate a secret hash</summary>
+      ${button('Generate password', 'generate', 'KeyRound', ctx)}
+      <p class="ed-note">Or enter your own password. Only the bcrypt hash goes into the draft.</p>
+      <div class="ed-tools"><input type="password" aria-label="Client secret to hash" autocomplete="new-password" placeholder="Random secret · 32–72 bytes">${button('Hash & insert', 'hash', 'KeyRound', ctx)}</div>
+    </details>
+    <div class="ed-generated" hidden>
+      <strong>Password generated and hash inserted</strong>
+      <p class="ed-note" id="ed-password-note">This password is shown only once. Copy it now and store it in your password manager. You’ll need it to configure the client.</p>
+      <textarea readonly rows="3" aria-label="Generated password" aria-describedby="ed-password-note" autocomplete="off" spellcheck="false"></textarea>
+      <div class="ed-tools">${button('Copy password', 'copy-password', 'Copy', ctx)}${button('I’ve saved it', 'saved-password', null, ctx)}</div>
+    </div>
+  </div>`
+}
+
 function populateForm(ctx, path, fields, defaults, removeLabel) {
   const root = $('#ed-form')
   const { api, save, modal, close } = ctx
@@ -543,7 +559,7 @@ function populateForm(ctx, path, fields, defaults, removeLabel) {
   function draw() {
     root.innerHTML = `<form class="ed-editor">
   <div class="ed-tabs">${button('Form', 'form', null, ctx)}${button('YAML', 'yaml', 'FileCode2', ctx)}</div>
-  ${mode === 'form' ? `<div class="ed-fields">${fields.map((spec) => field(spec, doc, ctx, group)).join('')}</div>${isClient ? `<details class="ed-secret"><summary>Generate a secret hash</summary><div class="ed-tools"><input type="password" aria-label="Client secret to hash" autocomplete="new-password" placeholder="Random secret · 32–72 bytes">${button('Hash & insert', 'hash', 'KeyRound', ctx)}</div><p class="ed-note">Keep the original in your password manager. Only the bcrypt digest goes into the draft.</p></details>` : ''}` : '<div class="ed-code"></div>'}
+  ${mode === 'form' ? `<div class="ed-fields">${fields.map((spec) => field(spec, doc, ctx, group)).join('')}</div>${isClient ? secretGenerator(ctx) : ''}` : '<div class="ed-code"></div>'}
   <div class="ed-error" role="alert"></div>
   <p class="ed-note">Staging saves a draft for review. The live configuration stays unchanged.</p><div class="ed-footer">${removeLabel ? button('Remove', 'remove', 'Trash2', ctx, 'danger') : ''}${inDialog ? button('Cancel', 'cancel', null, ctx) : ''}<button class="primary" type="submit">Stage changes</button></div></form>`
     const form = root.querySelector('form')
@@ -599,21 +615,70 @@ function populateForm(ctx, path, fields, defaults, removeLabel) {
         })
     }
     if (action('cancel')) action('cancel').onclick = close
-    if (action('hash'))
-      action('hash').onclick = () =>
-        run(
-          ctx,
-          async () => {
-            const input = form.querySelector('details input')
-            const result = await api('hash', { secret: input.value })
-            input.value = ''
-            form.elements.namedItem('client_secret').value = result.hash
-            form.querySelector('details').open = false
-            form.querySelector('.ed-error').textContent = ''
-            form.elements.namedItem('client_secret').focus()
-          },
-          action('hash'),
-        )
+    const generator = form.querySelector('.ed-secret')
+    const submit = form.querySelector('[type=submit]')
+    if (generator) {
+      const options = generator.querySelector('details')
+      const generated = generator.querySelector('.ed-generated')
+      const output = generated.querySelector('textarea')
+      const input = options.querySelector('input')
+      const digest = form.elements.namedItem('client_secret')
+      function lock(locked) {
+        for (const control of [submit, input, action('yaml'), action('hash'), action('generate')])
+          control.disabled = locked
+        digest.readOnly = locked
+      }
+      for (const name of ['hash', 'generate']) {
+        action(name).onclick = () =>
+          run(ctx, async () => {
+            lock(true)
+            try {
+              const secret =
+                name === 'generate'
+                  ? Array.from(crypto.getRandomValues(new Uint8Array(32)), (n) =>
+                      n.toString(16).padStart(2, '0'),
+                    ).join('')
+                  : input.value
+              const result = await api('hash', { secret })
+              if (!form.isConnected) return
+              digest.value = result.hash
+              root.dataset.dirty = 'true'
+              input.value = ''
+              form.querySelector('.ed-error').textContent = ''
+              if (name === 'generate') {
+                output.value = secret
+                options.hidden = true
+                generated.hidden = false
+                action('copy-password').focus()
+                generated.scrollIntoView({ block: 'center' })
+              } else {
+                options.open = false
+                digest.focus()
+              }
+            } finally {
+              if (!output.value) lock(false)
+            }
+          })
+      }
+      action('copy-password').onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(output.value)
+          ctx.toast('Password copied. Store it in your password manager.')
+        } catch {
+          output.focus()
+          output.select()
+          ctx.toast('Password selected. Use Copy to save it.')
+        }
+      }
+      action('saved-password').onclick = () => {
+        output.value = ''
+        generated.hidden = true
+        options.hidden = false
+        options.open = false
+        lock(false)
+        generator.querySelector('summary').focus()
+      }
+    }
     if (action('remove'))
       action('remove').onclick = () => {
         modal(
@@ -626,6 +691,7 @@ function populateForm(ctx, path, fields, defaults, removeLabel) {
       }
     form.onsubmit = (event) => {
       event.preventDefault()
+      if (submit.disabled) return
       form.querySelector('.ed-footer').before(form.querySelector('.ed-error'))
       run(
         ctx,

@@ -19,7 +19,7 @@ docker pull jonikulta/authelia-admin:latest
 docker pull jonikulta/authelia-control:latest
 ```
 
-The [panel image](https://hub.docker.com/r/jonikulta/authelia-admin/tags) currently targets Linux on AMD64 and includes the Authelia 4.39.28 validator. To pin this release, replace `latest` with `0.1.0` for both images in `.env` and the pull commands. For another Authelia release, [match the target](#match-the-target) before setup.
+The [panel image](https://hub.docker.com/r/jonikulta/authelia-admin/tags) currently targets Linux on AMD64 and includes the Authelia 4.39.28 validator. To pin this release, replace `latest` with `0.1.1` for both images in `.env` and the pull commands. For another Authelia release, [match the target](#match-the-target) before setup.
 
 The [control image](https://hub.docker.com/r/jonikulta/authelia-control/tags) runs the proxy on the private network. Keep the two image versions aligned. Older installations that omit `AUTHELIA_CONTROL_IMAGE` continue to run the proxy from the panel image.
 
@@ -42,7 +42,7 @@ docker compose -f examples/docker-compose.example.yml run --rm --no-deps autheli
 docker compose -f examples/docker-compose.example.yml up -d --wait
 ```
 
-Open `http://127.0.0.1:8080` on the Docker host. Read the password from `.runtime/secrets/panel_password` on a private terminal. Verify the target under **Instance details**. Only the control service mounts the Docker socket. It listens on the internal network at `http://authelia-control:8081`.
+Open `http://127.0.0.1:8080` on the Docker host. Read the password from `.runtime/secrets/panel_password` on a private terminal. Verify the target under **Instance details** and [check file access after Apply](#check-file-access-after-apply) on staging. Only the control service mounts the Docker socket. It listens on the internal network at `http://authelia-control:8081`.
 
 ## Setup Wizard
 
@@ -81,14 +81,20 @@ If the public image's validator differs from your target, build a local panel im
 export TARGET=authelia
 target_image_id=$(docker inspect --format '{{.Image}}' "$TARGET")
 export AUTHELIA_IMAGE=$(docker image inspect --format '{{index .RepoDigests 0}}' "$target_image_id")
-docker build --build-arg AUTHELIA_IMAGE -t authelia-admin:0.1.0 .
+docker build --build-arg AUTHELIA_IMAGE -t authelia-admin:0.1.1 .
 ```
 
-Set `AUTHELIA_ADMIN_IMAGE=authelia-admin:0.1.0` and `PANEL_PULL_POLICY=never` in `.env` for the local build. Keep the pulled control image or build it with `docker build --target control -t authelia-control:0.1.0 .` and set `AUTHELIA_CONTROL_IMAGE=authelia-control:0.1.0`. For locally built images without repository digests, supply a matching trusted image explicitly. `SOCKET_PATH` selects another Unix socket, including a dedicated rootless daemon.
+Set `AUTHELIA_ADMIN_IMAGE=authelia-admin:0.1.1` and `PANEL_PULL_POLICY=never` in `.env` for the local build. Keep the pulled control image or build it with `docker build --target control -t authelia-control:0.1.1 .` and set `AUTHELIA_CONTROL_IMAGE=authelia-control:0.1.1`. For locally built images without repository digests, supply a matching trusted image explicitly. `SOCKET_PATH` selects another Unix socket, including a dedicated rootless daemon.
 
 ## Files and permissions
 
 Use a non-zero `PANEL_UID` and `PANEL_GID` (defaults 1000). The identity needs read access to selected files and write and search access on their directory for atomic renames. Newly replaced files belong to this identity. Match Authelia's non-root UID or provision a shared group and group-readable modes. Check read access as the Authelia user after a staging apply. Use a directory mount on **both** containers so a rename is visible to both. Keep database files, user databases, secrets and logs outside the writable directory where possible. A compromised panel can modify files throughout that mount.
+
+**Check the Authelia service before enabling writes.** Apply replaces each changed file with a new one owned by the panel. File-specific access control lists (ACLs) stay with the old file. If Authelia then changes ownership of `/config` to `root:root` at startup, a replacement with mode `0640` becomes unreadable to the panel. The setup wizard checks existing files, so it can pass before this happens.
+
+Prefer running both services with the same non-root UID and GID. If the Authelia entrypoint uses `PUID` and `PGID` to set ownership, align them with `PANEL_UID` and `PANEL_GID` after checking that the identity can access Authelia’s secrets, database and logs. Changing the panel’s IDs also affects access to its existing secrets and state. [Verify permissions after a staging apply](#check-file-access-after-apply).
+
+For an existing root-run deployment, inspect the target image’s entrypoint before overriding its command. In the Authelia 4.39.28 image tested here, `command: ["authelia"]` on the **Authelia service** skips the recursive ownership change. It also skips the switch to `PUID:PGID`, so a container starting as root stays root. Avoid this override if you rely on that switch or need to preserve custom command arguments.
 
 Run the idempotent initializer as the host user whose numeric UID will run the panel. It generates an independent password, storage key and control token with owner-only permissions. Existing secrets are reused. Keep the password in an administrative password manager and escrow the storage key separately from encrypted backups. Replacing it strands previous snapshots, drafts and recovery journals. [Compose secrets](https://docs.docker.com/compose/how-tos/use-secrets/)
 
@@ -143,5 +149,32 @@ For split files, append one `--config` argument per additional file in load orde
 
 1. Verify unauthenticated API access fails, session login works and the target name, status and log source match expectations.
 2. On staging, create a snapshot, verify its hash and inspect the masked download. Save a draft and confirm disk hashes stay unchanged. Check invalid YAML, an insecure callback and a changed disk revision block the appropriate operations.
-3. Review the diff, confirm any typed challenge, then apply on staging. Confirm readiness, the timestamp change and the audit result. Without Redis, users can lose sessions. Allow the one-minute cooldown before reviewing and restoring the snapshot.
+3. Review the diff, confirm any typed challenge, then apply on staging. Confirm readiness, the timestamp change and the audit result. [Check file access](#check-file-access-after-apply) and reload the console. Without Redis, users can lose sessions. Allow the one-minute cooldown before reviewing and restoring the snapshot.
 4. If readiness fails, inspect the target logs before retrying. An applied configuration can already be on disk. Use a verified snapshot for rollback and keep a host-side recovery copy available. Monitor state disk usage and export the audit chain to independent storage for tamper evidence beyond this host.
+
+## Check file access after Apply
+
+Run this from the panel Compose project before and after applying a small change on staging. Wait for Authelia to restart before the second check. For the example deployment, add `-f examples/docker-compose.example.yml` after `docker compose`.
+
+```sh
+docker compose exec -T authelia-admin sh -ec '
+  id
+  cd /config
+  ls -ldn .
+  test -w . && test -x . || { echo "Cannot replace files in /config"; exit 1; }
+  IFS=,
+  set -f
+  for file in $CONFIG_FILES $VALUES_FILES; do
+    ls -ln "$file"
+    test -r "$file" || { echo "Cannot read $file"; exit 1; }
+  done
+'
+```
+
+### Console unavailable after a restart
+
+If you see **“Operation failed. Check file access and input types.”** or **“The panel cannot read configuration.yml”**, run the check above. It shows numeric owners and permissions without printing file contents.
+
+1. If a file is missing, verify the directory bind and the filenames in `CONFIG_FILES` and `VALUES_FILES`. If ownership changed, correct the [Authelia startup settings](#files-and-permissions) first. Recreate the Authelia service if you changed its Compose settings.
+2. Restore access to the affected file on the host. For example, on a Linux host with POSIX ACLs and a panel running as host UID 1000, `sudo setfacl -m u:1000:r /srv/authelia/config/configuration.yml` restores read access. Substitute your host UID and path. This repairs the current file only. Avoid granting everyone read access or changing ownership of the entire configuration directory.
+3. Repeat the check, click **Retry** and verify the applied change before submitting it again. The change may already be live. Confirm that the next staging apply and restart preserve access.

@@ -33,11 +33,17 @@ export function store({ config, state, names, key, keep = 30 }) {
   function read() {
     return Object.fromEntries(
       names.map((n) => {
-        const f = target(n),
-          stat = fs.lstatSync(f)
-        if (!stat.isFile() || stat.nlink !== 1 || stat.size > 1024 * 1024)
-          throw Error('Expected regular YAML file under 1 MiB')
-        return [n, fs.readFileSync(f, 'utf8')]
+        const f = target(n)
+        try {
+          const stat = fs.lstatSync(f)
+          if (!stat.isFile() || stat.nlink !== 1 || stat.size > 1024 * 1024)
+            throw Error('Expected regular YAML file under 1 MiB')
+          return [n, fs.readFileSync(f, 'utf8')]
+        } catch (error) {
+          if (error.code === 'EACCES' || error.code === 'EPERM')
+            throw Error(`The panel cannot read ${n}. Check file ownership and permissions.`)
+          throw error
+        }
       }),
     )
   }

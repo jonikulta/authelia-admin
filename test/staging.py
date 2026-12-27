@@ -17,7 +17,7 @@ def docker(*args, data=None):
 
 def main():
     name='panel-test-'+secrets.token_hex(8)
-    panel=os.environ.get('AUTHELIA_ADMIN_IMAGE','authelia-admin:0.1.0')
+    panel=os.environ.get('AUTHELIA_ADMIN_IMAGE','authelia-admin:0.1.1')
     control_image=os.environ.get('AUTHELIA_CONTROL_IMAGE',panel)
     socket='/var/run/docker.sock'
     with ExitStack() as stack:

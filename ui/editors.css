@@ -319,6 +319,12 @@ button.ed-client:is(:hover, :focus-visible) {
   line-height: 44px;
   color: var(--accent);
 }
+.ed-generated textarea {
+  width: 100%;
+  font-family: monospace;
+  overflow-wrap: anywhere;
+  margin-bottom: 10px;
+}
 .ed-secret input {
   flex: 1;
   min-width: 155px;

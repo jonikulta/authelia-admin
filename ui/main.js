@@ -697,39 +697,66 @@ async function previewUndo() {
     <div class="actions"><button data-do="close">Cancel</button><button class="primary" data-do="undo" data-id="${h(ticket)}">Undo last change</button></div></div>`,
   )
 }
+function unifiedDiff(parts) {
+  const context = 3
+  let oldLine = 1,
+    newLine = 1,
+    oldStart = 1,
+    newStart = 1
+  let html = '',
+    body = ''
+  function range(start, end) {
+    return end === start ? start - 1 + ',0' : start + ',' + (end - start)
+  }
+  function flush() {
+    if (body) {
+      html += `<span class="diff-hunk">@@ -${range(oldStart, oldLine)} +${range(newStart, newLine)} @@</span>\n${body}`
+      body = ''
+    }
+  }
+  for (const [i, part] of parts.entries()) {
+    const prefix = part.added ? '+' : part.removed ? '-' : ' '
+    const color = part.added ? 'green' : part.removed ? 'red' : ''
+    const lines = part.value.split('\n')
+    const terminated = lines.at(-1) === ''
+    if (terminated) lines.pop()
+
+    // Skip long unchanged stretches, retaining context on each side of a change.
+    const left = i === 0 ? 0 : context
+    const right = i === parts.length - 1 ? 0 : context
+    for (let j = 0; j < lines.length; j++) {
+      if (prefix === ' ' && j === left && lines.length > left + right) {
+        flush()
+        const skip = lines.length - left - right
+        oldLine += skip
+        newLine += skip
+        oldStart = oldLine
+        newStart = newLine
+        j += skip - 1
+        continue
+      }
+      const line = prefix + h(lines[j].replace(/\r$/, ''))
+      body += `<span class="${color}">${line}</span>\n`
+      if (!terminated && j === lines.length - 1)
+        body += '<span class="muted">\\ No newline at end of file</span>\n'
+      if (!part.added) oldLine++
+      if (!part.removed) newLine++
+    }
+  }
+  flush()
+  return html
+}
 function diffHTML(diff, before = 'On disk', proposed = 'Proposed') {
   return diff
-    .map(
-      ({ name, parts }) =>
-        '<details open><summary>' +
-        h(name) +
-        '</summary>' +
-        (parts.every((p) => !p.added && !p.removed)
-          ? '<p class="muted">No changes</p>'
-          : '<div class="two diff">' +
-            [false, true]
-              .map(
-                (after) =>
-                  '<div><h3>' +
-                  (after ? proposed : before) +
-                  '</h3><pre>' +
-                  parts
-                    .filter((p) => (after ? !p.removed : !p.added))
-                    .map(
-                      (p) =>
-                        '<span class="' +
-                        (p.added ? 'green' : p.removed ? 'red' : '') +
-                        '">' +
-                        h(p.value) +
-                        '</span>',
-                    )
-                    .join('') +
-                  '</pre></div>',
-              )
-              .join('') +
-            '</div>') +
-        '</details>',
-    )
+    .map(({ name, parts }) => {
+      const patch = unifiedDiff(parts)
+      const content = patch
+        ? `<pre class="diff"><span class="red">--- a/${h(name)}  <b>${h(before)}</b></span>
+<span class="green">+++ b/${h(name)}  <b>${h(proposed)}</b></span>
+${patch}</pre>`
+        : '<p class="muted">No changes</p>'
+      return `<details open><summary>${h(name)}</summary>${content}</details>`
+    })
     .join('')
 }
 function reviewHTML({ checks, diff, ticket, phrase, simulations }, validate, restore = false) {

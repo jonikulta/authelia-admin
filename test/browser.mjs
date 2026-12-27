@@ -1,4 +1,5 @@
 import { chromium, firefox, webkit } from 'playwright'
+import bcrypt from 'bcryptjs'
 import { fork } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
@@ -345,6 +346,19 @@ try {
         assert.ok(await drawer.evaluate((el) => el.scrollTop > 0))
         assert.equal(await page.evaluate(() => scrollY), backgroundY)
         assert.equal((await page.locator('dialog header').first().boundingBox()).y, 0)
+        if (selector === 'add-client') {
+          await page.tap('.ed-secret summary')
+          await page.tap('[data-editor=generate]')
+          await page.waitForSelector('.ed-generated textarea')
+          assert.ok(await page.isDisabled('dialog [type=submit]'))
+          await checkControls('generated password')
+          if (engine === 'chromium') {
+            await page.tap('[data-editor=copy-password]')
+            await page.waitForFunction(async () =>
+              (await navigator.clipboard.readText()) === document.querySelector('.ed-generated textarea').value,
+            )
+          }
+        }
         if (selector === 'metadata') {
           assert.equal(await page.locator('.ed-copy code').count(), 6)
           assert.ok(
@@ -390,12 +404,25 @@ try {
       assert.equal(await page.inputValue('.ed-secret input'), 'temporary-fixture')
       await page.tap('dialog [data-do=close]')
       await page.tap('[data-editor="client:1"]')
+      assert.equal(await page.inputValue('.ed-generated textarea'), '')
+      await page.tap('.ed-secret summary')
+      await page.tap('[data-editor=generate]')
+      await page.waitForSelector('.ed-generated textarea')
+      const secret = await page.inputValue('.ed-generated textarea')
+      assert.ok(/^[a-f0-9]{64}$/.test(secret))
+      const digest = await page.inputValue('dialog [name=client_secret]')
+      assert.ok(await bcrypt.compare(secret, digest))
+      await page.tap('[data-editor=saved-password]')
+      assert.equal(await page.inputValue('.ed-generated textarea'), '')
+      const staged = page.waitForRequest('**/api/edit')
       assert.ok(await scope('legacy_app').isChecked())
       await page.fill('dialog [name=grant_types]', 'authorization_code')
       await page.fill('dialog [name=redirect_uris]', '')
       await scope('email').check()
       await page.tap('dialog [type=submit]')
       await page.waitForSelector('dialog', { state: 'hidden' })
+      const payload = (await staged).postData()
+      assert.ok(payload.includes(digest) && !payload.includes(secret))
       await page.tap('[data-editor="client:1"]')
       for (const name of ['openid', 'tenant', 'legacy_app', 'email']) assert.ok(await scope(name).isChecked())
       await page.fill('dialog [name=grant_types]', 'client_credentials')
@@ -451,6 +478,14 @@ try {
       assert.match(simulation, /Wiki visit/)
       assert.match(simulation, /On disk · one_factor Rule 1/)
       assert.match(simulation, /Proposed · one_factor Rule 2/)
+      const patch = await page.locator('dialog pre.diff').first().textContent()
+      assert.match(
+        patch,
+        /^--- a\/configuration\.yml.*\n\+\+\+ b\/configuration\.yml.*\n@@ -\d+,\d+ \+\d+,\d+ @@/,
+      )
+      assert.match(patch, /^- .*domain:/m)
+      assert.match(patch, /^\+ .*domain:/m)
+      assert.doesNotMatch(patch, /hidden-credential/)
       await page.tap('dialog [data-do="undo-preview"]')
       await page.getByText('After undo', { exact: true }).waitFor()
       assert.doesNotMatch(await page.locator('dialog').innerText(), /hidden-credential/)
