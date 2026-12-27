@@ -171,6 +171,8 @@ export const fieldHelp = {
       'How the app identifies itself when exchanging a code. client_secret_basic uses the HTTP Authorization header. client_secret_post uses the request body. Match the app’s setting.',
   },
   simulator: {
+    name: 'Give the request a unique name to save it for future reviews.',
+    expected: 'Review flags any proposed policy that differs from this expectation.',
     domain: 'The site being requested, without https:// or a path.',
     method: 'What the browser is doing. GET usually reads a page. POST often submits a form.',
     subject:

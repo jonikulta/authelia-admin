@@ -2,26 +2,39 @@
 
 A separate Compose project for one Authelia installation. Start with [deployment and recovery](DEPLOY.md). The existing Authelia service owns the runtime database, users, sessions and signing keys. The panel manages explicitly named configuration files and requests a restart of one target.
 
-## Build and distribute
+## Run the public image
 
-This directory is the entire build context. It can live in its own repository. The web service runs the default command. A second container runs `node server/proxy.js` from the same image on an internal network. Only that container receives Docker socket access.
+The [Docker Hub image](https://hub.docker.com/r/jonikulta/authelia-admin/tags) supports Linux on AMD64 and currently bundles the Authelia 4.39.28 validator. The validator must match your running Authelia release. For another version, see [Match the target](DEPLOY.md#match-the-target).
 
-```sh
-docker build --tag authelia-admin:0.1.0 .
-docker compose config --quiet
+Create or edit `.env` in the project root and set these two entries for both Compose services.
+
+```dotenv
+AUTHELIA_ADMIN_IMAGE=jonikulta/authelia-admin:latest
+PANEL_PULL_POLICY=never
 ```
 
-[Deploy the panel](DEPLOY.md) to connect it to an existing Authelia instance. Match the validator to the target release. The image includes the web assets, API, Authelia validator and restricted proxy. Passwords, keys, configuration and persisted operator data are supplied at deployment.
+On the Docker host with Node.js 22, pull the image before running the [Setup Wizard](DEPLOY.md#setup-wizard). The wizard checks the local image against your running Authelia instance and previews the Compose settings before saving.
+
+```sh
+docker pull jonikulta/authelia-admin:latest
+./setup.js
+```
+
+To stay on the current release, use `jonikulta/authelia-admin:0.1.0` in both the pull command and `.env`. For manual setup, follow the [deployment guide](DEPLOY.md#match-the-target).
+
+The web service runs the default command. A second container runs `node server/proxy.js` from the same image on an internal network. Only that container receives Docker socket access. Passwords, keys, configuration and persisted operator data are supplied at deployment.
+
+## Build and distribute
+
+To build locally, run `docker build --tag authelia-admin:0.1.0 .` from the project root and set `AUTHELIA_ADMIN_IMAGE=authelia-admin:0.1.0` in `.env`.
 
 For publication, choose a registry you control and a release version. With registry credentials configured, a release maintainer can run the following from this directory. The pinned validator must match the release you intend to support.
 
 ```sh
-export REGISTRY_PATH=ghcr.io/your-organization/authelia-admin
+export REGISTRY_PATH=jonikulta/authelia-admin
 export VERSION=0.1.0
 docker buildx build --build-arg ADMIN_VERSION="$VERSION" --tag "$REGISTRY_PATH:$VERSION" --push .
 ```
-
-To use a published image, set `AUTHELIA_ADMIN_IMAGE` to its registry reference in your Compose environment and pull it before startup. Both services use that reference. The default `PANEL_PULL_POLICY=never` keeps local tags local. For a registered image set it to `missing`, ideally pinning the image by digest.
 
 ## Repository
 
@@ -39,9 +52,10 @@ Node 22 runs both processes. The proxy uses only built-in HTTP and crypto APIs. 
 
 ## Operator workflow
 
-1. Open a client, rule, setting or YAML file. Stage edits to the encrypted draft. Use the same credentials to resume it. A rule move changes evaluation order. The first matching rule wins. Use the simulator to check representative requests against staged rules.
-2. Open the pending changes control for the disk and proposed diff. Review encrypted-field changes via their protected markers. Validation runs the target-version CLI against isolated copies with the configured Authelia environment. Resolve blocking findings and review the exact diff after CLI normalization or structured changes.
-3. Approve the diff and type the displayed phrase when requested. The server validates again, checks for disk drift, saves an encrypted pre-change snapshot, writes the candidate and requests one restart. Follow readiness and audit events. A readiness failure leaves the applied bytes on disk for investigation. Use **Backups → Compare & restore** to roll back through the same review process.
+1. Open a client, rule, setting or YAML file. Stage edits to the encrypted draft. Use the same credentials to resume it. The first matching rule wins. In **Access Control → Simulate**, save representative requests with a name and expected policy. Use sample values and omit credentials. The panel encrypts up to 32 saved requests per operator.
+2. Open pending changes to compare the proposal with disk. Preflight runs saved simulations against both versions, shows changed policies first and flags unsupported cases as inconclusive. These comparisons are advisory. Review encrypted-field changes via their protected markers. Validation runs the target-version CLI against isolated copies with the configured Authelia environment. Use **Go to field** on a finding to open its form or highlight its key in YAML Studio. Stage the fix and rerun preflight. Review the exact diff after CLI normalization or structured changes.
+   Use **Undo last change** in pending changes to preview and reverse one staged edit. The panel encrypts the previous draft and checks the disk and draft revisions again when you confirm. Undoing the first edit clears the draft.
+3. Approve the diff and type the displayed phrase when requested. The server validates again, checks for disk drift, saves an encrypted pre-change snapshot, writes the candidate and requests one restart. If readiness goes unconfirmed, reopen the panel to see the write outcome, redacted logs and remaining cooldown. Recheck readiness to give a slow startup time to finish. **Compare & restore** opens the snapshot from immediately before the write for normal review and confirmation. While recovery is pending, the panel can retain one extra snapshot beyond the retention limit.
 4. **Backups → Create snapshot** captures disk, including all managed split YAML. Verification checks the GCM tag, file set, file checksums and revision. The downloaded JSON contains masked YAML for review. Recovery uses the encrypted files in the state volume and the escrowed storage key.
 
 Keyboard shortcuts work outside text editors and dialogs. Press 1–9 for sidebar destinations, V for validation, / for log search, and Escape to close an open dialog. YAML Studio uses Ctrl/Cmd+S to stage the active file. Touch users can use the reorder handle or the adjacent move controls.
@@ -56,10 +70,14 @@ Send JSON via `POST /api/{operation}` with the exact configured Origin. The brow
 | `state` | `{}` | User, CSRF, masked file map, base, rev, pending/stale flags, risks, last check, filtered target status, snapshot list and newest 500 audit entries. |
 | `save` | `{name,source}` | Stage one entire managed file after parsing the complete candidate. |
 | `edit` | `{changes:[{path,value}]}` | A path is an array of keys and zero-based indexes. Use one of `value`, `yaml` (scoped mapping), `remove:true`, or `move:[from,to]` (sequence path). |
+| `undo-preview` | Revision pair | Masked reverse diff, whether undo clears the draft and a confirmation ticket. |
+| `undo` | Revision pair plus `{ticket,confirm:true}` | Restore the previous staged files or clear the first edit. |
+| `recheck` | `{id}` from `state.recovery` | Check the target's readiness without restarting it. |
 | `discard` | Revision pair | Remove the current user's draft. |
 | `hash` | `{secret}` | bcrypt digest of a random 32–72 byte client secret. Save the original in the client's secret store. |
-| `simulate` | `{domain,method,subject,ip,resource,query}` | Matching zero-based index and policy. Index −1 means the default policy applied. |
-| `validate`, `review` | Revision pair and optional `restore` snapshot ID | Findings, per-file masked line diffs, required phrase and an expiring ticket for eligible reviews. |
+| `simulate` | `{domain,method,subject,ip,resource,query}` | Matching zero-based index and policy, or `{inconclusive:true}`. Index −1 means the default policy applied. |
+| `save-simulation`, `remove-simulation` | Revision pair plus simulation fields, `name`, `expected` and optional existing `id` to update. To remove, supply the revision pair and `id`. | Updated list of saved requests in `simulations`, also available from `state`. Updating a request replaces its ID. |
+| `validate`, `review` | Revision pair and optional `restore` snapshot ID | Findings with a setting `path` where available, saved simulation comparisons, per-file masked line diffs, required phrase and an expiring ticket for eligible reviews. |
 | `apply` | Revision pair plus `{confirm:true,ticket,phrase}` | Filtered post-restart status after readiness. Send an empty phrase when none was requested. |
 | `backup` | Revision pair | Encrypted snapshot ID. |
 | `verify`, `download` | `{id}` | Original checksums, revision and creator. Download includes a comment-free protected preview. |

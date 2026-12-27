@@ -1,25 +1,65 @@
 # Deploy the administration panel
 
-Run these commands from `admin/`. This Compose project joins the existing external `service-network`. It expects a separately managed Authelia container and does not create, update or start that service. Test with an isolated target and a separate configuration directory first.
+Run these commands from the project root. This Compose project joins the existing external `service-network`. It expects a separately managed Authelia container and does not create, update or start that service. Test with an isolated target and a separate configuration directory first.
 
-Copy `.env.example` to `.env` and set the target name, absolute configuration directory, image reference and socket group. Use your actual UID and GID. Keep the environment file free of credentials. Run `./init.sh` before the first start. If you already built the matching image or pulled it by digest, skip the local build command.
+## Pull the public image
+
+For a new installation, copy `.env.example` to `.env` if you want to start from the sample settings. In a new or existing `.env`, set these entries for both the panel and control services.
+
+```dotenv
+AUTHELIA_ADMIN_IMAGE=jonikulta/authelia-admin:latest
+PANEL_PULL_POLICY=never
+```
+
+Pull the image on the same Docker daemon you use for setup and Compose. The wizard and Compose use the local copy. To update later, repeat the pull and rerun the wizard to check compatibility before starting the new image.
+
+```sh
+docker pull jonikulta/authelia-admin:latest
+```
+
+The [public image](https://hub.docker.com/r/jonikulta/authelia-admin/tags) currently targets Linux on AMD64 and includes the Authelia 4.39.28 validator. To pin this release, replace `latest` with `0.1.0` in both `.env` and the pull command. For another Authelia release, [match the target](#match-the-target) before setup.
+
+## Setup Wizard
+
+On the Docker host, use Node.js 22 and a non-root account with Docker access. No npm install is needed.
+
+```sh
+./setup.js
+```
+
+The wizard also runs with `npm run setup`. For a custom socket or split configuration, set literal values for `SOCKET_PATH`, `CONFIG_FILES` and `VALUES_FILES` as needed in `.env` first. Keep credentials out of `.env`.
+
+1. Enter the running container name. The wizard runs [Authelia build-info](https://www.authelia.com/reference/cli/authelia/authelia_build-info/) in the target and a disposable, offline container from the local panel image. A missing or mismatched release tag stops setup. Rebuild or pull the matching image, then rerun the wizard.
+2. Enter the host configuration directory. The wizard checks the target's `/config` bind when present. It mounts the directory in another offline container to check read permissions on each managed file and write/search permissions on the directory as the panel user. Correct a bad path at the next prompt. Check the target load order separately.
+3. Review the target, absolute path, panel identity and Docker socket group. Type `yes` to save the settings atomically with mode 0600. Press Enter to cancel. The wizard leaves other settings in place.
+4. Run the printed commands to initialize credentials, validate configuration and start the panel. Then run `./setup.js --check`. This uses the running panel's control connection and readiness probe. It fails if the reported container name differs from the saved target or readiness is unconfirmed. Recheck after a slow startup without restarting. Sign in and verify **Instance details** as described in [Start and verify](#start-and-verify).
 
 ## Match the target
 
-Use the **container name** for `TARGET`. The control service speaks Docker Engine API 1.47. Check the installed server's API range. The build copies the validator from the official Authelia image and checks that its CLI runs under the non-root runtime user. The Dockerfile pins Authelia 4.39.28 by digest. Set `AUTHELIA_IMAGE` to the deployed instance's immutable image reference when it differs. Rebuild whenever the target is upgraded. [Docker API compatibility](https://docs.docker.com/reference/api/engine/) · [Authelia image layout](https://github.com/authelia/authelia/blob/v4.39.28/Dockerfile) · [Config validation](https://www.authelia.com/reference/cli/authelia/authelia_config_validate/)
+For manual setup, [pull the public image](#pull-the-public-image) or build a matching image as shown below. Set the target name, absolute configuration directory, image reference and socket group in `.env`. Use your actual UID and GID. Keep the environment file free of credentials. Run `./init.sh` before the first start.
+
+Use the **container name** for `TARGET`. The control service speaks Docker Engine API 1.47. Check the installed server's API range. The build copies the validator from the official Authelia image and checks that its CLI runs under the non-root runtime user. The Dockerfile pins Authelia 4.39.28 by digest. After an Authelia upgrade, pull or build a panel image with the matching validator. [Docker API compatibility](https://docs.docker.com/reference/api/engine/) · [Authelia image layout](https://github.com/authelia/authelia/blob/v4.39.28/Dockerfile) · [Config validation](https://www.authelia.com/reference/cli/authelia/authelia_config_validate/)
 
 ```sh
 docker network inspect service-network --format '{{.Name}}'
 docker ps --format '{{.Names}} {{.Image}}'
 docker version
-export TARGET=authelia
-target_image_id=$(docker inspect --format '{{.Image}}' "$TARGET")
-export AUTHELIA_IMAGE=$(docker image inspect --format '{{index .RepoDigests 0}}' "$target_image_id")
 export DOCKER_GID=$(stat -c %g /var/run/docker.sock)
 stat -c '%u:%g %a %n' ./config ./config/configuration.yml
 ```
 
-Save these non-secret settings in `.env` for repeatable builds. For locally built images without repository digests, supply a matching trusted image explicitly. `SOCKET_PATH` selects another Unix socket, including a dedicated rootless daemon.
+### Build for a different Authelia release
+
+If the public image's validator differs from your target, build a local panel image using the target's digest. Replace `authelia` with the running container name.
+
+```sh
+export TARGET=authelia
+target_image_id=$(docker inspect --format '{{.Image}}' "$TARGET")
+export AUTHELIA_IMAGE=$(docker image inspect --format '{{index .RepoDigests 0}}' "$target_image_id")
+docker build --build-arg AUTHELIA_IMAGE -t authelia-admin:0.1.0 .
+```
+
+Set `AUTHELIA_ADMIN_IMAGE=authelia-admin:0.1.0` and `PANEL_PULL_POLICY=never` in `.env` for the local build. For locally built images without repository digests, supply a matching trusted image explicitly. `SOCKET_PATH` selects another Unix socket, including a dedicated rootless daemon.
 
 ## Files and permissions
 
@@ -51,7 +91,7 @@ For journald, forward only the Authelia unit to a rotated, access-controlled fil
 
 ## Authentication and control boundary
 
-To open the panel without signing in, set `PANEL_PASSWORDLESS=true` in the Compose project's `.env` and run `docker compose up -d authelia-admin` with the rebuilt image. This works with both the standalone and repository Compose files. **Anyone who can reach the panel gets full administrator access**, including other containers on the service network. Restrict access to trusted clients before enabling it. All visitors share the `passwordless` draft and audit identity.
+To open the panel without signing in, set `PANEL_PASSWORDLESS=true` in the Compose project's `.env` and run `docker compose up -d authelia-admin`. This works with both the standalone and repository Compose files. **Anyone who can reach the panel gets full administrator access**, including other containers on the service network. Restrict access to trusted clients before enabling it. All visitors share the `passwordless` draft and audit identity.
 
 Leave `TRUSTED_PROXIES` and `ADMIN_USERS` empty in this mode. The server ignores `PASSWORD_FILE`. You can remove the `panel_password` mount and secret definition to keep the generated password out of the container. Keep the storage key and control token. To restore password login, restore the password mount and default `PASSWORD_FILE`, set `PANEL_PASSWORDLESS=false` and recreate the panel.
 
@@ -67,7 +107,6 @@ The panel receives a bearer token for an isolated control service, with three fi
 
 ```sh
 docker compose config --quiet
-docker build --build-arg AUTHELIA_IMAGE -t authelia-admin:0.1.0 .
 docker compose run --rm --no-deps authelia-admin authelia config validate --config /config/configuration.yml
 docker compose up -d --wait
 docker compose ps

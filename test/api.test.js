@@ -10,7 +10,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 // Each test gets a new process, panel session, control proxy and isolated config tree.
-async function setup(t, overrides = {}) {
+async function setup(t, overrides = {}, runtime = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-api-'))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const file = (name, body, mode = 0o600) => {
@@ -25,12 +25,13 @@ async function setup(t, overrides = {}) {
   const token = randomBytes(32).toString('hex')
   let restarts = 0
   const control = http.createServer((req, res) => {
+    if (req.url === '/ready') return res.writeHead(runtime.readiness).end()
     if (req.headers.authorization !== 'Bearer ' + token) return res.writeHead(403).end()
     if (req.method === 'GET' && req.url === '/logs') return res.end(fs.readFileSync(log))
     if (req.method === 'GET' && req.url === '/status') {
       return res.end(
         JSON.stringify({
-          started: 'boot-' + restarts,
+          started: 'boot-' + (runtime.sameBoot ? 0 : restarts),
           status: 'running',
           health: 'healthy',
         }),
@@ -50,6 +51,12 @@ async function setup(t, overrides = {}) {
     'listen.mjs',
     `
     import http from 'node:http'
+    import timers from 'node:timers/promises'
+    import { syncBuiltinESMExports } from 'node:module'
+    // Exercise all 30 readiness attempts without sleeping for 45 seconds.
+    const delay = timers.setTimeout
+    timers.setTimeout = (ms, ...args) => delay(ms === 1500 ? 1 : ms, ...args)
+    syncBuiltinESMExports()
     const listen = http.Server.prototype.listen
     http.Server.prototype.listen = function () {
       this.once('listening', () => process.send(this.address().port))
@@ -92,6 +99,7 @@ fi
       ADMIN_USERS: 'operator',
       TRUSTED_PROXIES: '192.0.2.1/32',
       CONTROL_URL: 'http://127.0.0.1:' + control.address().port,
+      ...(runtime.readiness && { READINESS_URL: 'http://127.0.0.1:' + control.address().port + '/ready' }),
       CONTROL_TOKEN_FILE: file('control', token),
       VALIDATOR: validator,
       ...overrides,
@@ -203,6 +211,71 @@ test('rejects spoofed identity, wrong origin, stale CSRF, conflicting writes and
   await request('state', {}, 401)
 })
 
+test('preflight compares saved requests across a rule move, including unsupported cases and restores', async (t) => {
+  const { request, login, config, restarts } = await setup(t)
+  fs.writeFileSync(
+    config,
+    `access_control:
+  default_policy: deny
+  rules:
+    - domain: wiki.example.org
+      subject: group:staff
+      policy: two_factor
+    - domain: "*.example.org"
+      policy: deny
+    - domain: legacy.example.com
+      query: [{key: tab, operator: unknown}]
+      policy: one_factor
+`,
+  )
+  await login()
+  const { id } = await request('backup')
+  const guest = { name: 'Guest', domain: 'wiki.example.org', expected: 'deny' }
+  await request('save-simulation', { ...guest, expected: 'unknown' }, 400)
+  await request('save-simulation', guest)
+  await request('save-simulation', { ...guest, name: 'Legacy', domain: 'legacy.example.com' })
+  await request('save-simulation', { ...guest, name: 'Other', domain: 'other.example.com' })
+  await request('save-simulation', {
+    ...guest,
+    name: 'Staff',
+    subject: 'group:staff',
+    expected: 'two_factor',
+  })
+  await request('logout')
+  const state = await login()
+  assert.equal(state.simulations.length, 4)
+  assert.equal(state.pending, false)
+  assert.doesNotMatch(JSON.stringify(state.audit), /group:staff/)
+  const dir = path.join(path.dirname(config), 'state')
+  const saved = fs.readdirSync(dir).find((name) => name.startsWith('simulations-'))
+  assert.doesNotMatch(fs.readFileSync(path.join(dir, saved), 'utf8'), /group:staff/)
+  await request('edit', { changes: [{ path: ['access_control', 'rules'], move: [1, 0] }] })
+  await request('state')
+  const { simulations } = await request('review')
+  const [staff] = simulations
+  assert.equal(staff.name, 'Staff')
+  assert.equal(staff.changed, true)
+  assert.equal(staff.mismatch, true)
+  assert.deepEqual(staff.before, { index: 0, policy: 'two_factor' })
+  assert.deepEqual(staff.after, { index: 0, policy: 'deny' })
+  const unchanged = simulations.find((r) => r.name === 'Guest')
+  assert.deepEqual(unchanged.before, { index: 1, policy: 'deny' })
+  assert.deepEqual(unchanged.after, { index: 0, policy: 'deny' })
+  assert.equal(unchanged.changed, false)
+  assert.equal(simulations.find((r) => r.name === 'Legacy').inconclusive, true)
+  assert.equal(simulations.find((r) => r.name === 'Other').after.index, -1)
+  assert.deepEqual((await request('validate')).simulations, simulations)
+  assert.equal(
+    (await request('review', { restore: id })).simulations.some((r) => r.changed),
+    false,
+  )
+  assert.equal(restarts(), 0)
+  const updated = await request('save-simulation', { ...state.simulations[0], name: 'Anonymous' })
+  await request('remove-simulation', { id: state.simulations[0].id }, 400)
+  await request('remove-simulation', { id: updated.simulations[0].id })
+  assert.equal((await request('state')).simulations.length, 3)
+})
+
 test('typed review gates apply, rechecks validation, snapshots, restarts once and waits for readiness', async (t) => {
   const { request, login, config, restarts, validator } = await setup(t)
   const initial = await login()
@@ -303,4 +376,152 @@ test('Docker clear uses the Docker timestamp even for undated messages', async (
     (await request('logs')).events.map((e) => e.message),
     ['later'],
   )
+})
+
+test('readiness timeout survives reload, keeps the exact pre-write snapshot and supports a safe recheck', async (t) => {
+  const runtime = { readiness: 503 }
+  const { request, login, config, restarts } = await setup(t, { KEEP: '1' }, runtime)
+  const initial = await login()
+  await request('edit', { changes: [{ path: ['theme'], value: 'light' }] })
+  const draft = await request('state')
+  const { ticket, phrase } = await request('review')
+  const failure = await request('apply', { ticket, phrase, confirm: true }, 400)
+  assert.match(failure.error, /Readiness unconfirmed/)
+  await request('logout')
+  const state = await login()
+  assert.equal(state.pending, false)
+  assert.equal(state.base, draft.rev)
+  const { recovery } = state
+  assert.ok(recovery.filesWritten)
+  assert.match(recovery.message, /HTTP 503/)
+  assert.ok(recovery.cooldownMs > 0 && recovery.cooldownMs <= 60000)
+  assert.equal(recovery.snapshot, state.backups[0].id)
+  const later = await request('backup')
+  assert.notEqual(recovery.snapshot, later.id)
+  assert.equal((await request('verify', { id: recovery.snapshot })).revision, initial.rev)
+  const rollback = await request('review', { restore: recovery.snapshot })
+  assert.ok(rollback.diff[0].parts.some((part) => part.added && part.value.includes('theme: dark')))
+  assert.ok(rollback.checks.some((c) => c.level === 'block' && /cooldown/.test(c.message)))
+  assert.equal(rollback.ticket, undefined)
+  assert.equal((await request('recheck', { id: recovery.id })).ready, false)
+  const failedAgain = (await request('state')).recovery
+  assert.equal(failedAgain.snapshot, recovery.snapshot)
+  assert.ok(failedAgain.cooldownMs <= recovery.cooldownMs)
+  runtime.readiness = 204
+  await request('recheck', { id: recovery.id }, 400)
+  assert.equal((await request('recheck', { id: failedAgain.id })).ready, true)
+  assert.equal((await request('state')).recovery, null)
+  assert.match(fs.readFileSync(config, 'utf8'), /theme: light/)
+  assert.equal(restarts(), 1)
+})
+
+test('recheck requires a new start time even for healthy containers and skips rollback without a write', async (t) => {
+  const runtime = { sameBoot: true }
+  const { request, login, restarts } = await setup(t, {}, runtime)
+  await login()
+  const { ticket, phrase } = await request('review')
+  await request('apply', { ticket, phrase, confirm: true }, 400)
+  const { recovery } = await request('state')
+  assert.equal(recovery.filesWritten, false)
+  assert.equal(recovery.snapshot, undefined)
+  assert.match(recovery.message, /start time/)
+  assert.equal((await request('recheck', { id: recovery.id })).ready, false)
+  runtime.sameBoot = false
+  const { id } = (await request('state')).recovery
+  assert.equal((await request('recheck', { id })).ready, true)
+  assert.equal(restarts(), 1)
+})
+
+test('undo previews only the most recent stage and preserves the earlier callback draft', async (t) => {
+  const { request, login, config, restarts } = await setup(t)
+  const original = `access_control:
+  rules:
+    - domain: wiki.example.org
+      policy: two_factor
+    - domain: "*.example.org"
+      policy: deny
+identity_providers:
+  oidc:
+    clients:
+      - client_id: wiki
+        client_secret: original-test-secret
+        redirect_uris:
+          - https://wiki.example.org/old
+`
+  fs.writeFileSync(config, original)
+  await login()
+  await request('save', { name: 'configuration.yml', source: original.replace('/old', '/new') })
+  const callback = await request('state')
+  await request('edit', { changes: [{ path: ['access_control', 'rules'], move: [1, 0] }] })
+  const moved = await login()
+  assert.ok(moved.canUndo)
+  const stateDir = path.join(path.dirname(config), 'state')
+  const encrypted = fs.readdirSync(stateDir).find((name) => name.startsWith('draft-'))
+  assert.ok(encrypted)
+  assert.doesNotMatch(
+    fs.readFileSync(path.join(stateDir, encrypted), 'utf8'),
+    /original-test-secret|wiki\.example\.org/,
+  )
+  assert.ok(
+    moved.files['configuration.yml'].indexOf('deny') < moved.files['configuration.yml'].indexOf('two_factor'),
+  )
+  // A no-op save must not overwrite the undo slot.
+  await request('save', { name: 'configuration.yml', source: moved.files['configuration.yml'] })
+  const preview = await request('undo-preview')
+  assert.equal(preview.clearsDraft, false)
+  assert.ok(preview.diff[0].parts.some((part) => part.removed && /policy:/.test(part.value)))
+  assert.match(JSON.stringify(preview.diff), /__MASKED_/)
+  assert.equal((await request('state')).rev, moved.rev)
+  await request('undo', { ticket: preview.ticket, confirm: true })
+  const restored = await request('state')
+  assert.equal(restored.rev, callback.rev)
+  assert.deepEqual(restored.files, callback.files)
+  assert.ok(restored.pending)
+  assert.equal(restored.canUndo, false)
+  const review = await request('review')
+  const changes = review.diff[0].parts.filter((p) => p.added || p.removed)
+  assert.equal(changes.length, 2)
+  assert.ok(changes.every((p) => /wiki.example.org\/(old|new)/.test(p.value)))
+  await request('undo', { ticket: preview.ticket, confirm: true }, 400)
+  assert.equal(fs.readFileSync(config, 'utf8'), original)
+  assert.equal(restarts(), 0)
+})
+
+test('undo requires a confirmed preview tied to the session, draft, prior contents and disk', async (t) => {
+  const { request, login, config } = await setup(t)
+  const initial = await login()
+  const stage = (value) => request('edit', { changes: [{ path: ['theme'], value }] })
+  await stage('light')
+  await request('state')
+  const single = await request('undo-preview')
+  assert.equal(single.clearsDraft, true)
+  await request('undo', { ticket: single.ticket }, 400)
+  const otherSession = await request('undo-preview')
+  await login()
+  await request('undo', { ticket: otherSession.ticket, confirm: true }, 400)
+  const original = await request('undo-preview')
+  await stage('auto')
+  await request('state')
+  await stage('light')
+  await request('state')
+  // The draft matches the preview again but the previous version is now different.
+  await request('undo', { ticket: original.ticket, confirm: true }, 400)
+  const otherDraft = await request('undo-preview')
+  await stage('auto')
+  await request('state')
+  await request('undo', { ticket: otherDraft.ticket, confirm: true }, 400)
+  const changed = await request('undo-preview')
+  fs.appendFileSync(config, '# changed on disk\n')
+  await request('undo', { ticket: changed.ticket, confirm: true }, 400)
+  assert.equal((await request('state')).canUndo, false)
+  await request('undo-preview', {}, 400)
+  fs.writeFileSync(config, initial.files['configuration.yml'])
+  await request('state')
+  await request('discard')
+  await request('state')
+  await stage('light')
+  await request('state')
+  const final = await request('undo-preview')
+  await request('undo', { ticket: final.ticket, confirm: true })
+  assert.equal((await request('state')).pending, false)
 })

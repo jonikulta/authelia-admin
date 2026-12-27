@@ -26,11 +26,7 @@ export function atomic(file, data, mode = 0o600) {
 export function store({ config, state, names, key, keep = 30 }) {
   if (key.length !== 32 || !Number.isInteger(keep) || keep < 1)
     throw Error('Expected 32-byte storage key and positive retention')
-  if (
-    !names.length ||
-    names.some((n) => !/^[-\w.]+\.ya?ml$/.test(n)) ||
-    new Set(names).size !== names.length
-  )
+  if (!names.length || names.some((n) => !/^[-\w.]+\.ya?ml$/.test(n)) || new Set(names).size !== names.length)
     throw Error('Invalid config filenames')
   fs.mkdirSync(state, { recursive: true, mode: 0o700 })
   const target = (n) => path.join(config, n)
@@ -67,7 +63,7 @@ export function store({ config, state, names, key, keep = 30 }) {
       .reverse()
       .map((id) => ({ id, time: Number(id.slice(0, 13)), bytes: fs.statSync(path.join(state, id)).size }))
   }
-  function snapshot(files, user) {
+  function snapshot(files, user, protectedId) {
     const id = Math.max(Date.now(), (list()[0]?.time || 0) + 1) + '-' + randomUUID() + '.snap'
     save(id, {
       files,
@@ -75,7 +71,9 @@ export function store({ config, state, names, key, keep = 30 }) {
       checksums: Object.fromEntries(Object.entries(files).map(([name, value]) => [name, hash(value)])),
       revision: revision(files),
     })
-    for (const item of list().slice(keep)) fs.unlinkSync(path.join(state, item.id))
+    for (const item of list().slice(keep)) {
+      if (item.id !== protectedId) fs.unlinkSync(path.join(state, item.id))
+    }
     return id
   }
   function verify(id) {
@@ -104,11 +102,12 @@ export function store({ config, state, names, key, keep = 30 }) {
   }
   function replace(before, after, user) {
     if (revision(read()) !== revision(before)) throw Error('Disk changed. Reload first.')
-    snapshot(before, user)
+    const id = snapshot(before, user)
     save('transaction', before)
     try {
       write(after)
       fs.unlinkSync(journal)
+      return id
     } catch (e) {
       recover()
       throw e

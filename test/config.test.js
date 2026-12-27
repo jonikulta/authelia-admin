@@ -102,6 +102,40 @@ test('OIDC guardrails distinguish loopback, insecure redirects and incompatible 
   assert.match(atLevel(risks(oidc(), oidc(client)), 'critical'), /web/)
 })
 
+test('findings point to client and rule indices, nested settings and unrecognized YAML keys', () => {
+  const d = oidc(client, { ...client, redirect_uris: [] })
+  d.access_control = { rules: [{ policy: 'invalid' }] }
+  d.authentication_backend = { ldap: { address: 'ldap://directory.example.org' } }
+  d.session.cookies = [{ domain: 'example.org', authelia_url: 'invalid' }]
+  d['unknown.key'] = true
+  const results = risks(d)
+  const field = (text) => results.find((r) => r.message.includes(text))?.path
+  assert.deepEqual(field('duplicate'), ['identity_providers', 'oidc', 'clients', 1, 'client_id'])
+  assert.deepEqual(field('redirect URI'), ['identity_providers', 'oidc', 'clients', 1, 'redirect_uris'])
+  assert.deepEqual(field('invalid policy'), ['access_control', 'rules', 0, 'policy'])
+  assert.deepEqual(field('LDAP'), ['authentication_backend', 'ldap', 'start_tls'])
+  assert.deepEqual(field('Cookie domain'), ['session', 'cookies', 0, 'authelia_url'])
+  assert.deepEqual(field('Unknown section'), ['unknown.key'])
+})
+
+test('unsupported simulation conditions cannot silently grant access or fall through', () => {
+  for (const condition of [
+    { domain_regex: '[' },
+    { domain_regex: '^(?P<user>.+)' },
+    { unsupported_matcher: 'guest' },
+    { subject: 'unsupported:guest' },
+    { query: [{ key: 'id', operator: 'unknown' }] },
+    { networks: ['unknown'] },
+    { policy: 'unknown' },
+  ]) {
+    const rule = { policy: 'bypass', ...condition }
+    assert.deepEqual(
+      simulate({ access_control: { rules: [rule] } }, { domain: 'wiki.example.org', ip: '127.0.0.1' }),
+      { inconclusive: true },
+    )
+  }
+})
+
 test('risk findings combine lockout, shadowing and cookie or secret changes', () => {
   const results = risks(
     {

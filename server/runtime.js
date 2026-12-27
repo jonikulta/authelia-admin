@@ -23,22 +23,35 @@ export async function status() {
     return { status: 'unavailable' }
   }
 }
-export async function restart() {
-  const prev = await status()
-  if (!prev.started) throw Error('Cannot inspect target')
-  await control('restart')
+export async function readiness(previousStarted) {
+  const current = await status()
+  const result = (message, ready = false) => ({ ready, status: current, message })
+  if (!current.started) return result('Cannot inspect the target container.')
+  if (current.status !== 'running') return result('The target container is not running.')
+  if (current.started === previousStarted) return result('The container start time has not changed.')
+  if (READINESS_URL) {
+    try {
+      const r = await fetch(READINESS_URL, { signal: AbortSignal.timeout(2000), redirect: 'error' })
+      if (!r.ok) return result('Readiness endpoint returned HTTP ' + r.status + '.')
+    } catch {
+      return result('Could not reach the readiness endpoint.')
+    }
+  } else if (current.health !== 'healthy') return result('Docker has not reported a healthy container.')
+  return result('Authelia is ready.', true)
+}
+export async function restart(previousStarted) {
+  try {
+    await control('restart')
+  } catch {
+    return { ready: false, message: 'The control proxy did not confirm the restart request.' }
+  }
+  let result
   for (let i = 0; i < 30; i++) {
     await delay(1500)
-    const next = await status()
-    if (next.started === prev.started || next.status !== 'running') continue
-    if (READINESS_URL) {
-      try {
-        const r = await fetch(READINESS_URL, { signal: AbortSignal.timeout(2000), redirect: 'error' })
-        if (r.ok) return next
-      } catch {}
-    } else if (next.health === 'healthy') return next
+    result = await readiness(previousStarted)
+    if (result.ready) break
   }
-  throw Error('Restart requested. Readiness unconfirmed.')
+  return result
 }
 // A boundary fingerprint distinguishes a copy-truncated log that has already
 // grown past the old offset. Never open the source for writing.

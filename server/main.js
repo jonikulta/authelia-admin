@@ -13,11 +13,13 @@ import {
   redactedExport,
   unmask,
   simulate,
+  simulationRequest,
+  compareSimulations,
   risks,
   validate,
 } from './config.js'
 import { clientIcons } from './icons.js'
-import { status, logs, logCheckpoint, restart } from './runtime.js'
+import { status, logs, logCheckpoint, readiness, restart } from './runtime.js'
 
 const env = process.env
 const names = [...(env.CONFIG_FILES || 'configuration.yml').split(','), ...valuesFiles]
@@ -74,6 +76,27 @@ function context(user) {
 function check(condition, message) {
   if (!condition) throw Error(message)
 }
+function cooldownMs(history) {
+  const last = history.findLast((row) => row.action === 'Restart requested')
+  return last ? Math.max(0, last.time + 60000 - Date.now()) : 0
+}
+function recovery(history) {
+  const last = history.findLast(
+    (row) => row.action === 'Restart ready' || row.action === 'Restart unconfirmed',
+  )
+  if (last?.action !== 'Restart unconfirmed' || !last.previousStarted) return null
+  return {
+    id: last.digest,
+    time: last.time,
+    filesWritten: last.before !== last.after,
+    snapshot: last.preChangeSnapshot,
+    message: last.message,
+    cooldownMs: cooldownMs(history),
+    previousStarted: last.previousStarted,
+    before: last.before,
+    after: last.after,
+  }
+}
 async function action(op, p, session) {
   const { user } = session
   if (op === 'clear-logs') {
@@ -103,7 +126,11 @@ async function action(op, p, session) {
     return { icons: await clientIcons(client?.redirect_uris) }
   }
   const lint = () => risks(data, parse(disk).data, hosts)
-  if (op === 'state')
+  const simulationFile = 'simulations-' + hash(user)
+  const savedSimulations = () => (exists(simulationFile) ? db.load(simulationFile) : [])
+  if (op === 'state') {
+    const target = await status()
+    const history = db.history()
     return {
       user,
       passwordless,
@@ -116,12 +143,16 @@ async function action(op, p, session) {
       rev,
       stale,
       pending: !!draft,
+      simulations: savedSimulations(),
+      canUndo: !!draft?.previous && !stale,
+      recovery: recovery(history),
       risks: lint(),
-      status: await status(),
+      status: target,
       backups: db.list(),
-      audit: db.history().slice(-500).reverse(),
+      audit: history.slice(-500).reverse(),
       lastCheck: session.lastCheck?.rev === rev ? session.lastCheck : null,
     }
+  }
   if (op === 'simulate') return simulate(data, p)
   if (op === 'verify' || op === 'download') {
     const snap = db.verify(p.id)
@@ -134,16 +165,79 @@ async function action(op, p, session) {
     }
   }
   check(!busy, 'Operation in progress')
+  if (op === 'recheck') {
+    const current = recovery(db.history())
+    check(current && current.id === p.id, 'Restart status changed. Reload first.')
+    busy = true
+    try {
+      const { previousStarted, snapshot, before, after } = current
+      const result = await readiness(previousStarted)
+      db.audit(user, result.ready ? 'Restart ready' : 'Restart unconfirmed', {
+        recheck: true,
+        previousStarted,
+        preChangeSnapshot: snapshot,
+        before,
+        after,
+        message: result.message,
+      })
+      return result
+    } finally {
+      busy = false
+    }
+  }
   check(p.rev === rev && p.base === base, 'Configuration changed. Reload first.')
+  if (op === 'save-simulation' || op === 'remove-simulation') {
+    const simulations = savedSimulations()
+    const index = simulations.findIndex((item) => item.id === p.id)
+    if (p.id || op === 'remove-simulation') check(index >= 0, 'Saved request changed. Reload first.')
+    if (op === 'remove-simulation') simulations.splice(index, 1)
+    else {
+      check(index >= 0 || simulations.length < 32, 'Save up to 32 requests per operator.')
+      const request = simulationRequest(p)
+      check(
+        !simulations.some((item, i) => i !== index && request.name === item.name),
+        'Choose a unique request name.',
+      )
+      simulations[index < 0 ? simulations.length : index] = { ...request, id: random() }
+    }
+    db.save(simulationFile, simulations)
+    return { simulations }
+  }
   if (op === 'discard') {
     db.remove(file)
     db.audit(user, 'Discard draft', { before: rev, after: base })
     return {}
   }
   if (op === 'backup') {
-    const id = db.snapshot(disk, user)
+    const id = db.snapshot(disk, user, recovery(db.history())?.snapshot)
     db.audit(user, 'Snapshot', { snapshot: id, before: base })
     return { id }
+  }
+  if (op === 'undo-preview' || op === 'undo') {
+    check(!stale && draft?.previous, 'No change available to undo. Reload first.')
+    const after = revision(draft.previous)
+    if (op === 'undo-preview') {
+      const id = random()
+      session.undo = { id, rev, base, after, until: Date.now() + 300000 }
+      return { ticket: id, diff: diff(files, mask(draft.previous)), clearsDraft: after === base }
+    }
+    const ticket = session.undo
+    session.undo = null
+    check(
+      ticket &&
+        ticket.id === p.ticket &&
+        ticket.until > Date.now() &&
+        ticket.base === base &&
+        ticket.rev === rev &&
+        ticket.after === after &&
+        p.confirm === true,
+      'Undo preview expired or changed. Preview the change again.',
+    )
+    if (after === base) db.remove(file)
+    else db.save(file, { base, files: draft.previous })
+    session.ticket = null
+    db.audit(user, 'Undo last change', { before: rev, after })
+    return {}
   }
   if (op === 'save' || op === 'edit') {
     check(!stale, 'Disk changed. Export or discard draft first.')
@@ -167,11 +261,13 @@ async function action(op, p, session) {
         'Expected a sequence of YAML mappings for rules, clients and cookies',
       )
     }
-    if (revision(next) === base) db.remove(file)
-    else db.save(file, { base, files: next })
+    const after = revision(next)
+    if (after === rev) return {}
+    if (after === base) db.remove(file)
+    else db.save(file, { base, files: next, previous: raw })
     db.audit(user, 'Stage ' + (op === 'edit' ? p.changes.map((c) => c.path.join('.')).join(', ') : p.name), {
       before: rev,
-      after: revision(next),
+      after,
     })
     return {}
   }
@@ -202,42 +298,36 @@ async function action(op, p, session) {
       }
       const result = await validate(after)
       check(result.level === 'ok', result.message)
-      const last = db
-        .history()
-        .reverse()
-        .find((x) => x.action === 'Restart requested')
-      check(!last || Date.now() - last.time >= 60000, 'Wait one minute between restarts')
-      check((await status()).started, 'Control proxy unavailable')
+      check(!cooldownMs(db.history()), 'Wait one minute between restarts')
+      details.previousStarted = (await status()).started
+      check(details.previousStarted, 'Control proxy unavailable')
       db.audit(user, 'Restart requested', details)
-      if (base !== ticket.after) db.replace(disk, after, user)
+      if (base !== ticket.after) details.preChangeSnapshot = db.replace(disk, after, user)
       else check(revision(db.read()) === base, 'Disk changed')
       db.remove(file)
-      try {
-        const ready = await restart()
-        db.audit(user, 'Restart ready', details)
-        return ready
-      } catch (e) {
-        db.audit(user, 'Restart unconfirmed', details)
-        throw e
-      }
+      const outcome = await restart(details.previousStarted)
+      db.audit(user, outcome.ready ? 'Restart ready' : 'Restart unconfirmed', {
+        ...details,
+        message: outcome.message,
+      })
+      check(outcome.ready, 'Restart requested. Readiness unconfirmed. ' + outcome.message)
+      return outcome.status
     }
     check(op === 'review' || op === 'validate', 'Unknown operation')
     check(!stale || p.restore, 'Resolve stale draft before review')
     const next = p.restore ? db.verify(p.restore).files : raw
     const after = revision(next)
-    const checks = risks(parse(next).data, parse(disk).data, hosts)
+    const proposed = parse(next).data
+    const current = parse(disk).data
+    const checks = risks(proposed, current, hosts)
+    const simulations = compareSimulations(savedSimulations(), current, proposed)
     checks.push(await validate(next))
     if (p.restore)
       checks.push({
         level: 'critical',
         message: 'Restore replaces all managed files and clears your draft.',
       })
-    const last = db
-      .history()
-      .reverse()
-      .find((x) => x.action === 'Restart requested')
-    if (last && Date.now() - last.time < 60000)
-      checks.push({ level: 'block', message: 'One-minute restart cooldown' })
+    if (cooldownMs(db.history())) checks.push({ level: 'block', message: 'One-minute restart cooldown' })
     if (op === 'review' && !(await status()).started)
       checks.push({ level: 'block', message: 'Control proxy unavailable' })
     db.audit(user, op, { before: base, after, blocked: checks.some((c) => c.level === 'block') })
@@ -254,7 +344,7 @@ async function action(op, p, session) {
         phrase,
         until: Date.now() + 300000,
       }
-    return { checks, phrase, ticket: session.ticket?.id, diff: diff(mask(disk), mask(next)) }
+    return { checks, simulations, phrase, ticket: session.ticket?.id, diff: diff(mask(disk), mask(next)) }
   } finally {
     busy = false
   }

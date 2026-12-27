@@ -55,12 +55,14 @@ identity_providers:
         redirect_uris: [https://example.org/${'callback'.repeat(20)}]
 `,
 )
+file('other.yaml', 'storage:\r\n  encryption_key: hidden-credential\r\nodd.key: true\r\n')
 const child = fork('server/main.js', [], {
   env: {
     PATH: process.env.PATH,
     PORT: String(port),
     ORIGIN: origin,
     CONFIG_DIR: dir,
+    CONFIG_FILES: 'configuration.yml,other.yaml',
     STATE_DIR: path.join(dir, 'state'),
     PASSWORD_FILE: file('password', password),
     KEY_FILE: file('key', randomBytes(32).toString('hex')),
@@ -389,6 +391,8 @@ try {
       await page.tap('dialog [data-do=close]')
       await page.tap('[data-editor="client:1"]')
       assert.ok(await scope('legacy_app').isChecked())
+      await page.fill('dialog [name=grant_types]', 'authorization_code')
+      await page.fill('dialog [name=redirect_uris]', '')
       await scope('email').check()
       await page.tap('dialog [type=submit]')
       await page.waitForSelector('dialog', { state: 'hidden' })
@@ -399,11 +403,38 @@ try {
       await page.tap('dialog [type=submit]')
       await page.waitForSelector('dialog [role=alert]')
       await page.tap('dialog [data-do=close]')
+      await navigate('overview')
+      await page.tap('[data-do=validate]')
+      await page
+        .locator('.finding.block')
+        .filter({ hasText: 'needs a redirect URI' })
+        .getByRole('button')
+        .tap()
+      await page.waitForSelector('#ed-client-redirect_uris:focus')
+      assert.match(await page.inputValue('#ed-client-client_id'), /^service-/)
+      await page.fill('#ed-client-redirect_uris', 'https://service.example.org/callback')
+      await page.tap('dialog [type=submit]')
+      await page.waitForSelector('dialog', { state: 'hidden' })
+      await page.getByText('Rerun preflight').tap()
+      await page.waitForSelector('dialog details')
+      assert.doesNotMatch(await page.locator('dialog').innerText(), /needs a redirect URI/)
+      await page.locator('.finding').filter({ hasText: 'LDAP without TLS' }).getByRole('button').tap()
+      await page.waitForSelector('[name="ldap.start_tls"]:focus')
+      await page.tap('[data-do=validate]')
+      await page.locator('.finding').filter({ hasText: 'Unknown section' }).getByRole('button').tap()
+      await page.waitForSelector('#ed-source .cm-content:focus')
+      assert.equal(await page.locator('.ed-tabs [aria-pressed=true]').innerText(), 'other.yaml')
+      await page.waitForFunction(() => window.getSelection().toString() === 'odd.key')
       await navigate('rules')
       await page.tap('[data-editor="simulate"]')
       await checkHelp()
       await page.waitForSelector('dialog[open]')
       assert.ok(await page.locator('dialog').evaluate((el) => el.scrollWidth <= el.clientWidth))
+      await page.fill('#ed-simulator-domain', 'wiki.example.org')
+      await page.fill('#ed-simulator-name', 'Wiki visit')
+      await page.selectOption('#ed-simulator-expected', 'one_factor')
+      await page.tap('#ed-sim button[value=save]')
+      await page.waitForSelector('#ed-saved')
       await page.tap('dialog [data-do="close"]')
       await page.tap('[data-editor="rule:0"]')
       await checkHelp()
@@ -414,6 +445,18 @@ try {
       const second = await page.locator('.ed-domain[data-editor="rule:1"]').innerText()
       await page.locator('[data-editor="down:0"]').tap()
       await page.locator('.ed-domain[data-editor="rule:0"]').filter({ hasText: second }).waitFor()
+      await page.tap('.top [data-do="review"]')
+      await page.waitForSelector('.ed-results')
+      const simulation = await page.locator('.ed-results').innerText()
+      assert.match(simulation, /Wiki visit/)
+      assert.match(simulation, /On disk · one_factor Rule 1/)
+      assert.match(simulation, /Proposed · one_factor Rule 2/)
+      await page.tap('dialog [data-do="undo-preview"]')
+      await page.getByText('After undo', { exact: true }).waitFor()
+      assert.doesNotMatch(await page.locator('dialog').innerText(), /hidden-credential/)
+      await page.tap('dialog [data-do="undo"]')
+      await page.locator('.ed-domain[data-editor="rule:1"]').filter({ hasText: second }).waitFor()
+      await page.getByText('Pending changes', { exact: false }).waitFor()
       await navigate('studio')
       assert.doesNotMatch(await page.locator('#ed-source').innerText(), /hidden-credential/)
       await page.locator('[data-editor="discard"]').tap()
@@ -426,7 +469,44 @@ try {
       await page.locator('dialog [data-do="close"]').tap()
       await page.locator('[data-do="restore"]').tap()
       await page.waitForSelector('dialog details')
+      assert.equal(await page.locator('[data-finding]').count(), 0)
       assert.equal(await page.locator('#apply').count(), 0)
+      // Simulate a persisted failed restart and a later successful probe in this browser.
+      const snapshot = await page.locator('#view [data-do="restore"]').getAttribute('data-id')
+      let recovered = false
+      await page.route('**/api/state', async (route) => {
+        const response = await route.fetch()
+        const json = await response.json()
+        if (!recovered)
+          json.recovery = {
+            id: 'timeout',
+            time: Date.now(),
+            cooldownMs: 30000,
+            message: 'Readiness endpoint returned HTTP 503.',
+            after: json.base,
+            filesWritten: true,
+            snapshot,
+          }
+        await route.fulfill({ response, json })
+      })
+      await page.route('**/api/recheck', async (route) => {
+        assert.equal(route.request().postDataJSON().id, 'timeout')
+        recovered = true
+        await route.fulfill({ json: { ready: true, message: 'Authelia is ready.' } })
+      })
+      await page.reload()
+      await page.tap('[data-do="recovery"]')
+      await page.waitForSelector('#recovery-logs .message')
+      assert.match(await page.locator('#cooldown').innerText(), /remaining/)
+      assert.equal(await page.locator('dialog [data-do="restore"]').getAttribute('data-id'), snapshot)
+      await page.tap('dialog [data-do="restore"]')
+      await page.waitForSelector('dialog details')
+      assert.equal(await page.locator('#apply').count(), 0)
+      await page.tap('dialog [data-do="close"]')
+      await page.tap('[data-do="recovery"]')
+      await page.tap('dialog [data-do="recheck"]')
+      await page.getByText('Authelia is ready.').waitFor()
+      assert.equal(await page.locator('[data-do="recovery"]').count(), 0)
     }
     if (width === 320) {
       await page.evaluate(() => (location.hash = '#logs'))

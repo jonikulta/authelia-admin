@@ -22,8 +22,7 @@ export function parse(files) {
   for (const [name, source] of Object.entries(files)) {
     const doc = YAML.parseDocument(source, { prettyErrors: false, strict: true })
     const err = doc.errors[0] || doc.warnings[0]
-    if (err)
-      throw Error(name + ' line ' + source.slice(0, err.pos?.[0]).split('\n').length + ': ' + err.code)
+    if (err) throw Error(name + ' line ' + source.slice(0, err.pos?.[0]).split('\n').length + ': ' + err.code)
     if (!YAML.isMap(doc.contents)) throw Error(name + ' must contain a mapping')
     YAML.visit(doc, {
       Alias() {
@@ -97,8 +96,7 @@ export function mask(files, vault = new Map()) {
         return YAML.visit.SKIP
       },
     })
-    for (const { start, end, token } of spans.reverse())
-      text = text.slice(0, start) + token + text.slice(end)
+    for (const { start, end, token } of spans.reverse()) text = text.slice(0, start) + token + text.slice(end)
     result[name] = text.replace(/#.*(?:password|secret|token|key|credential)\s*[:=].*/gi, (raw) => {
       const token = '__MASKED_' + fingerprint(raw).slice(0, 24) + '__'
       vault.set(token, raw.slice(1))
@@ -162,24 +160,96 @@ function ipMatch(ip, cidr) {
   else block.addAddress(addr, family)
   return block.check(ip, isIP(ip) === 6 ? 'ipv6' : 'ipv4')
 }
-export function simulate(d, { domain, method, subject, ip, resource = '/', query = '' }) {
+const policies = new Set(['deny', 'bypass', 'one_factor', 'two_factor'])
+const supported = new Set([
+  'domain',
+  'domain_regex',
+  'methods',
+  'resources',
+  'subject',
+  'networks',
+  'query',
+  'policy',
+  'comment',
+])
+export function simulationRequest(input) {
+  const {
+    name,
+    expected,
+    domain,
+    method = 'GET',
+    subject = '',
+    ip = '127.0.0.1',
+    resource = '/',
+    query = '',
+  } = input
+  const request = { name, expected, domain, method, subject, ip, resource, query }
+  if (
+    !Object.values(request).every((v) => typeof v === 'string' && v.length <= 2048) ||
+    !name.trim() ||
+    name.length > 80 ||
+    !policies.has(expected) ||
+    !domain ||
+    domain.length > 253 ||
+    /[\s/?#@]/.test(domain) ||
+    !/^(GET|HEAD|POST|PUT|DELETE|PATCH|OPTIONS|TRACE|CONNECT)$/.test(method) ||
+    !isIP(ip) ||
+    !resource.startsWith('/')
+  )
+    throw Error('Check the request name, expected policy, domain, method, IP and path.')
+  return { ...request, name: name.trim() }
+}
+export function compareSimulations(saved, disk, proposed) {
+  return saved
+    .map((request) => {
+      const before = simulate(disk, request)
+      const after = simulate(proposed, request)
+      const inconclusive = !!(before.inconclusive || after.inconclusive)
+      return {
+        name: request.name,
+        expected: request.expected,
+        before,
+        after,
+        inconclusive,
+        subject: request.subject,
+        domain: request.domain,
+        resource: request.resource,
+        method: request.method,
+        changed: !inconclusive && before.policy !== after.policy,
+        mismatch: !after.inconclusive && after.policy !== request.expected,
+      }
+    })
+    .sort((a, b) => b.changed - a.changed || b.mismatch - a.mismatch || b.inconclusive - a.inconclusive)
+}
+export function simulate(d, request) {
+  try {
+    const result = evaluateRules(d, request)
+    if (policies.has(result.policy)) return result
+  } catch {
+    // A malformed or unsupported condition must never look like an ordinary fallthrough.
+  }
+  return { inconclusive: true }
+}
+function evaluateRules(d, { domain, method, subject = '', ip, resource = '/', query = '' }) {
+  if (!domain || (ip && !isIP(ip))) throw Error('Invalid request')
   const params = new URLSearchParams(query)
+  const subjects = new Set(subject.split(',').map((x) => x.trim()))
   for (const [index, r] of rules(d).entries()) {
+    if (array(r.domain).some((x) => x.includes('{{') || (x.includes('*') && !/^\*(\.[^*]+)?$/.test(x))))
+      throw Error('Unsupported domain')
     if (!domainMatch(r, domain)) continue
+    if (array(r.domain_regex).some((x) => /\(\?P?<(user|group)>/.test(x)))
+      throw Error('Unsupported identity capture')
+    if (Object.keys(r).some((key) => !supported.has(key))) throw Error('Unsupported condition')
     if (r.methods && !array(r.methods).includes(method)) continue
     if (r.resources && !array(r.resources).some((x) => regex(x, resource))) continue
-    if (
-      r.subject &&
-      !array(r.subject).some((group) =>
-        [group].flat().every((s) =>
-          subject
-            .split(',')
-            .map((x) => x.trim())
-            .includes(s),
-        ),
-      )
-    )
-      continue
+    if (r.subject) {
+      const groups = array(r.subject)
+      if (groups.flat().some((s) => typeof s !== 'string' || !/^(user|group):.+/.test(s) || s.includes('{{')))
+        throw Error('Unsupported subject')
+      if (!groups.some((group) => [group].flat().every((s) => subjects.has(s)))) continue
+    }
+    if (r.networks && !isIP(ip)) throw Error('Missing IP')
     if (
       r.networks &&
       !array(r.networks).some((n) => {
@@ -191,7 +261,10 @@ export function simulate(d, { domain, method, subject, ip, resource = '/', query
     if (
       r.query &&
       !r.query.some((group) =>
-        [group].flat().every(({ key, operator = 'equal', value }) => {
+        [group].flat().every((condition) => {
+          const { key, operator = 'equal', value } = condition
+          if (!key || Object.keys(condition).some((k) => !['key', 'operator', 'value'].includes(k)))
+            throw Error('Unsupported query condition')
           const values = params.getAll(key)
           switch (operator) {
             case 'present':
@@ -213,7 +286,7 @@ export function simulate(d, { domain, method, subject, ip, resource = '/', query
       continue
     return { index, policy: r.policy }
   }
-  return { index: -1, policy: d.access_control?.default_policy || 'deny' }
+  return { index: -1, policy: d.access_control?.default_policy ?? 'deny' }
 }
 const sections = new Set(
   'theme server log telemetry totp webauthn duo_api ntp identity_validation authentication_backend password_policy access_control session regulation storage notifier identity_providers certificates_directory default_redirection_url second_factor startup_checks definitions privacy_policy webauthn experimental'.split(
@@ -234,25 +307,28 @@ export function risks(d, old = {}, hosts = []) {
 }
 function inspect(d, old, hosts) {
   const result = []
-  const add = (level, message) => result.push({ level, message })
-  const block = (m) => add('block', m),
-    warn = (m) => add('critical', m)
+  const add = (level, message, path) => result.push({ level, message, ...(path && { path }) })
+  const block = (m, path) => add('block', m, path),
+    warn = (m, path) => add('critical', m, path)
   for (const name of Object.keys(d))
-    if (!sections.has(name)) add('warning', 'Unknown section ' + name + ' • verify with CLI')
+    if (!sections.has(name)) add('warning', 'Unknown section ' + name + ' • verify with CLI', [name])
   const ids = new Set()
-  for (const c of clients(d)) {
+  for (const [i, c] of clients(d).entries()) {
+    const field = (key) => ['identity_providers', 'oidc', 'clients', i, key]
     const id = c.client_id
-    if (!id || ids.has(id)) block('Missing or duplicate client ID')
+    if (!id || ids.has(id)) block('Missing or duplicate client ID', field('client_id'))
     ids.add(id)
-    if (c.client_secret?.match?.(/^\$2[aby]\$(0\d|1[01])\$/)) warn(id + ' uses low-cost bcrypt')
-    if (
-      c.client_secret?.match?.(/^\$pbkdf2[-\w]*\$\d+\$/) &&
-      Number(c.client_secret.split('$')[2]) < 100000
-    )
-      warn(id + ' uses low-cost PBKDF2')
+    if (c.client_secret?.match?.(/^\$2[aby]\$(0\d|1[01])\$/))
+      warn(id + ' uses low-cost bcrypt', field('client_secret'))
+    if (c.client_secret?.match?.(/^\$pbkdf2[-\w]*\$\d+\$/) && Number(c.client_secret.split('$')[2]) < 100000)
+      warn(id + ' uses low-cost PBKDF2', field('client_secret'))
     const grants = c.grant_types || ['authorization_code']
+    if (!Array.isArray(grants)) {
+      block(id + ' needs a list of grant types', field('grant_types'))
+      continue
+    }
     if (grants.some((g) => ['authorization_code', 'implicit'].includes(g)) && !c.redirect_uris?.length)
-      block(id + ' needs a redirect URI')
+      block(id + ' needs a redirect URI', field('redirect_uris'))
     for (const uri of c.redirect_uris || []) {
       try {
         const u = new URL(uri)
@@ -265,48 +341,54 @@ function inspect(d, old, hosts) {
           (u.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(u.hostname))
         )
           throw Error()
-        if (!['http:', 'https:'].includes(u.protocol)) warn(id + ' uses a custom scheme')
+        if (!['http:', 'https:'].includes(u.protocol))
+          warn(id + ' uses a custom scheme', field('redirect_uris'))
       } catch {
-        block(id + ' has an unsafe redirect URI')
+        block(id + ' has an unsafe redirect URI', field('redirect_uris'))
       }
     }
     if (!c.public && !/^\$(?:argon2(?:id|i|d)|pbkdf2[-\w]*|scrypt|2[aby])\$/.test(c.client_secret || ''))
-      block(id + ' requires a hashed secret')
+      block(id + ' requires a hashed secret', field('client_secret'))
     if (
       c.client_secret &&
       old.identity_providers?.oidc?.clients?.some(
         (item) => item.client_id === id && item.client_secret !== c.client_secret,
       )
     )
-      warn(id + ' secret changed. Coordinate the client cutover.')
+      warn(id + ' secret changed. Coordinate the client cutover.', field('client_secret'))
     if (
       c.response_types?.some((t) => t.split(' ').includes('code')) &&
       !grants.includes('authorization_code')
     )
-      block(id + ' code response needs authorization_code')
-    if (c.public && c.client_secret) block(id + ' public clients cannot keep secrets')
+      block(id + ' code response needs authorization_code', field('grant_types'))
+    if (c.public && c.client_secret) block(id + ' public clients cannot keep secrets', field('client_secret'))
     if (
       c.public &&
       grants.includes('authorization_code') &&
       (!c.require_pkce || c.pkce_challenge_method !== 'S256')
     )
-      warn(id + ' should require S256 PKCE')
+      warn(id + ' should require S256 PKCE', field(c.require_pkce ? 'pkce_challenge_method' : 'require_pkce'))
     if ((c.require_pkce || c.pkce_challenge_method) && !grants.includes('authorization_code'))
-      block(id + ' PKCE requires authorization_code')
+      block(id + ' PKCE requires authorization_code', field('grant_types'))
     if (c.pkce_challenge_method === 'plain' || grants.includes('implicit'))
-      warn(id + ' permits a weaker OAuth flow')
+      warn(
+        id + ' permits a weaker OAuth flow',
+        field(grants.includes('implicit') ? 'grant_types' : 'pkce_challenge_method'),
+      )
   }
   for (const c of clients(old)) if (!ids.has(c.client_id)) warn('Removing registered client ' + c.client_id)
-  if (d.access_control?.default_policy === 'bypass') warn('Default policy bypasses authentication')
+  const defaultPolicy = ['access_control', 'default_policy']
+  if (d.access_control?.default_policy === 'bypass')
+    warn('Default policy bypasses authentication', defaultPolicy)
   for (const [i, r] of rules(d).entries()) {
+    const field = (key) => ['access_control', 'rules', i, key]
     const label = 'Rule ' + (i + 1)
-    if (!['deny', 'one_factor', 'two_factor', 'bypass'].includes(r.policy))
-      block(label + ' has an invalid policy')
+    if (!policies.has(r.policy)) block(label + ' has an invalid policy', field('policy'))
     const broad = !r.domain || array(r.domain).some((x) => x.includes('*')) || r.domain_regex
-    if (r.policy === 'bypass' && broad) warn(label + ' has a wildcard or regex bypass')
+    if (r.policy === 'bypass' && broad) warn(label + ' has a wildcard or regex bypass', field('policy'))
     for (const host of hosts.filter(Boolean))
       if (domainMatch(r, host) && ['deny', 'bypass'].includes(r.policy))
-        warn(label + ' may block or expose ' + host)
+        warn(label + ' may block or expose ' + host, field('policy'))
     const shadow = rules(d)
       .slice(0, i)
       .findIndex(
@@ -317,38 +399,51 @@ function inspect(d, old, hosts) {
           r.domain &&
           array(r.domain).every((v) => array(p.domain).some((x) => matches(x, v))),
       )
-    if (shadow !== -1) add('warning', label + ' shadowed by rule ' + (shadow + 1))
+    if (shadow !== -1) add('warning', label + ' shadowed by rule ' + (shadow + 1), field('domain'))
   }
   if (d.access_control?.default_policy === 'deny')
     for (const host of hosts.filter(Boolean))
-      if (!rules(d).some((r) => domainMatch(r, host))) warn(host + ' falls through to deny')
+      if (!rules(d).some((r) => domainMatch(r, host))) warn(host + ' falls through to deny', defaultPolicy)
   const s = d.session || {}
   if (old.session?.redis && !s.redis) warn('Removing Redis can invalidate all persisted sessions')
   if (old.session?.cookies?.some((prev) => !(s.cookies || []).some((c) => c.domain === prev.domain)))
-    warn('Cookie domain removed or changed. Check login and application host coverage.')
+    warn('Cookie domain removed or changed. Check login and application host coverage.', [
+      'session',
+      'cookies',
+    ])
   if (old.session?.same_site === 'strict' && s.same_site !== 'strict')
-    warn('Session SameSite changed from strict')
+    warn('Session SameSite changed from strict', ['session', 'same_site'])
   if (!s.redis) add('warning', 'Redis not detected. Restart can drop active sessions.')
   if (
     old.identity_providers?.oidc?.hmac_secret &&
     old.identity_providers.oidc.hmac_secret !== d.identity_providers?.oidc?.hmac_secret
   )
-    warn('OIDC HMAC secret changed. Existing tokens may fail.')
+    warn('OIDC HMAC secret changed. Existing tokens may fail.', ['identity_providers', 'oidc', 'hmac_secret'])
   if (old.session && old.session.secret !== s.secret)
-    warn('Session secret rotation invalidates sessions. Drain traffic first.')
+    warn('Session secret rotation invalidates sessions. Drain traffic first.', ['session', 'secret'])
   if (old.storage?.encryption_key && old.storage.encryption_key !== d.storage?.encryption_key)
-    warn('Storage key rotation may make existing records unreadable')
-  for (const c of s.cookies || [s]) {
+    warn('Storage key rotation may make existing records unreadable', ['storage', 'encryption_key'])
+  for (const [i, c] of (s.cookies || [s]).entries()) {
+    const cookie = (key) => (s.cookies ? ['session', 'cookies', i, key] : ['session', key])
     const previous = old.session?.cookies?.find((x) => x.domain === c.domain)
     if (previous?.same_site === 'strict' && c.same_site !== 'strict')
-      warn('Cookie SameSite changed from strict for ' + c.domain)
+      warn('Cookie SameSite changed from strict for ' + c.domain, cookie('same_site'))
     if (c.authelia_url) {
-      const u = new URL(c.authelia_url)
-      if (u.protocol !== 'https:' || (!matches('*.' + c.domain, u.hostname) && u.hostname !== c.domain))
-        block('Cookie domain or HTTPS mismatch')
+      const u = URL.parse(c.authelia_url)
+      if (!u || u.protocol !== 'https:' || (!matches('*.' + c.domain, u.hostname) && u.hostname !== c.domain))
+        block('Cookie domain or HTTPS mismatch', cookie('authelia_url'))
     }
     if (c.secure === false || s.secure === false || c.same_site === 'none' || s.same_site === 'none')
-      warn('Reduced cookie security')
+      warn(
+        'Reduced cookie security',
+        c.secure === false
+          ? cookie('secure')
+          : s.secure === false
+            ? ['session', 'secure']
+            : c.same_site === 'none'
+              ? cookie('same_site')
+              : ['session', 'same_site'],
+      )
   }
   if (d.totp?.disable && d.webauthn?.disable && !d.duo_api)
     add('warning', 'Check availability of a second factor')
@@ -356,7 +451,7 @@ function inspect(d, old, hosts) {
     d.authentication_backend?.ldap?.address?.startsWith('ldap://') &&
     !d.authentication_backend.ldap.start_tls
   )
-    warn('LDAP without TLS')
+    warn('LDAP without TLS', ['authentication_backend', 'ldap', 'start_tls'])
   return result
 }
 export async function validate(files) {

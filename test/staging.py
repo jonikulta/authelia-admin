@@ -114,12 +114,23 @@ const restore=process.env.RESTORE==='1'
 if(!restore){
  await api('edit',{changes:[{path:['theme'],value:'light'}]})
  await api('state')
+ const themeRevision=state.rev
+ await api('edit',{changes:[{path:['access_control','rules',0,'policy'],value:'two_factor'}]})
+ await api('state')
+ assert.equal(state.canUndo,true)
+ const preview=await api('undo-preview')
+ assert.equal(preview.clearsDraft,false)
+ await api('undo',{ticket:preview.ticket,confirm:true})
+ await api('state')
+ assert.equal(state.rev,themeRevision)
 }
 const review=await api('review',restore?{restore:state.backups[0].id}:{})
 assert.ok(review.ticket,JSON.stringify(review.checks))
 const result=await api('apply',{confirm:true,phrase:review.phrase,ticket:review.ticket})
 assert.notEqual(result.started,state.status.started)
 await api('state')
+assert.equal(state.pending,false)
+assert.equal(state.recovery,null)
 assert.equal(state.backups.length,restore?2:1)
 console.log(restore?'Restore ready':'Apply ready',result.status,state.backups.length,'snapshot(s)')
 """

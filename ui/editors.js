@@ -251,7 +251,7 @@ function inventory(ctx) {
 function workbench(ctx) {
   const { s, h, icon } = ctx
   const list = rules(s)
-  return `<p class="ed-note" id="rule-order">Authelia checks rules from top to bottom. The first match decides access. The default policy applies if nothing matches. Use Simulate to test a request before applying changes.</p><div class="ed-tools">
+  return `<p class="ed-note" id="rule-order">Authelia checks rules from top to bottom. The first match decides access. The default policy applies if nothing matches. Use Simulate to test requests and save them for preflight.</p><div class="ed-tools">
  <label class="row">Default policy <select id="ed-default" aria-describedby="rule-order">${options(policies, s.data.access_control?.default_policy || 'deny', h)}</select></label>
  ${button('Simulate', 'simulate', 'FlaskConical', ctx)}
  ${button('Add rule', 'add-rule', 'Plus', ctx, 'primary')}</div>
@@ -547,6 +547,9 @@ function populateForm(ctx, path, fields, defaults, removeLabel) {
   <div class="ed-error" role="alert"></div>
   <p class="ed-note">Staging saves a draft for review. The live configuration stays unchanged.</p><div class="ed-footer">${removeLabel ? button('Remove', 'remove', 'Trash2', ctx, 'danger') : ''}${inDialog ? button('Cancel', 'cancel', null, ctx) : ''}<button class="primary" type="submit">Stage changes</button></div></form>`
     const form = root.querySelector('form')
+    form.oninput = () => {
+      root.dataset.dirty = 'true'
+    }
     const action = (name) => form.querySelector('[data-editor="' + name + '"]')
     const inputs = [...form.querySelectorAll('[name]')]
     const original = inputs.map((i) => i.value)
@@ -666,22 +669,147 @@ function ruleEditor(ctx, i) {
     record ? 'rule ' + (i + 1) : null,
   )
 }
-function simulate(ctx) {
-  const { h, api } = ctx
+function yamlKey(source, path) {
+  const doc = YAML.parseDocument(source)
+  const parent = doc.getIn(path.slice(0, -1), true)
+  if (YAML.isMap(parent)) return parent.items.find(({ key }) => key.value === path.at(-1))?.key.range
+}
+export function goToField(ctx, path, openPage) {
+  const [section, , index] = path
+  const { s } = ctx
+  const dirtyStudio =
+    $('#ed-source') && studio.state.doc.toString() !== s.files[activeFile].replace(/\r\n?/g, '\n')
+  if ((dirtyStudio || $('#ed-form[data-dirty]')) && !confirm('Discard unstaged edits and open this field?'))
+    return
+  const matches = (prefix) => prefix.every((part, i) => part === path[i])
+  let input
+  if (matches(clientPath)) {
+    openPage('clients')
+    clientEditor(ctx, path[clientPath.length])
+    input = document.getElementById('ed-client-' + path.at(-1))
+  } else if (matches(rulePath)) {
+    openPage('rules')
+    ruleEditor(ctx, index)
+    input = document.getElementById('ed-rule-' + path.at(-1))
+  } else if (matches(['access_control', 'default_policy'])) {
+    openPage('rules')
+    input = $('#ed-default')
+  } else {
+    const field =
+      Object.hasOwn(settings, section) &&
+      settings[section][1].find(([name]) => matches([section, ...keys(name)]))
+    if (field) {
+      activeSection = section
+      openPage('settings')
+      input = document.getElementById('ed-' + section + '-' + field[0])
+      if (field[2] === 'yaml' && path.length > 2) {
+        const range = yamlKey(input.value, path.slice(2))
+        if (range) input.setSelectionRange(range[0], range[1])
+      }
+    } else {
+      // Use the masked source, since secret placeholders change offsets.
+      for (const [file, source] of Object.entries(s.files)) {
+        if (s.valuesFiles?.includes(file)) continue
+        const range = yamlKey(source.replace(/\r\n?/g, '\n'), path)
+        if (!range) continue
+        activeFile = file
+        openPage('studio')
+        studio.dispatch({ selection: { anchor: range[0], head: range[1] }, scrollIntoView: true })
+        studio.focus()
+        return
+      }
+    }
+  }
+  if (!input) return ctx.toast('Setting unavailable. Refresh and rerun preflight.')
+  input.focus({ preventScroll: true })
+  input.scrollIntoView({ block: 'center' })
+}
+function outcome(result, h) {
+  if (result.inconclusive) return '<span class="amber">Inconclusive · unsupported or invalid condition</span>'
+  return `${policy(result.policy, h)} ${result.index === -1 ? 'Default policy' : 'Rule ' + (result.index + 1)}`
+}
+export function simulationResults(results, h) {
+  if (!results.length)
+    return '<p class="ed-note">No saved simulations. Save a request in Access Control → Simulate to compare policies here.</p>'
+  return `<section class="ed-results"><h3>Access simulations</h3>
+    <p class="ed-note">Local rule checks using the subjects you supplied. Live sessions and proxy behavior may differ.</p>
+    ${results
+      .map(
+        ({
+          name,
+          method,
+          domain,
+          resource,
+          subject,
+          before,
+          after,
+          changed,
+          inconclusive,
+          mismatch,
+          expected,
+        }) => `
+      <article class="card inset">
+        <div class="between"><strong>${h(name)}</strong>
+          <span class="${changed || inconclusive ? 'amber' : 'muted'}">${changed ? 'Policy changed' : inconclusive ? 'Inconclusive' : 'Policy unchanged'}</span>
+        </div>
+        <p class="ed-note">${h(subject || 'Anonymous')} · ${h(method)} ${h(domain)}${h(resource)}</p>
+        <div class="ed-comparison">
+          <div>On disk · ${outcome(before, h)}</div>
+          <div>Proposed · ${outcome(after, h)}</div>
+        </div>
+        <span class="${mismatch ? 'red' : 'muted'}">Expected ${h(expected)}${mismatch ? ' · Proposed policy differs' : ''}</span>
+      </article>`,
+      )
+      .join('')}
+  </section>`
+}
+function simulate(ctx, selected) {
+  const { h, api, s } = ctx
   ctx.modal(
     'Simulate request',
-    `<form id="ed-sim" autocapitalize="off" autocorrect="off" spellcheck="false"><div class="ed-fields">
+    `<form id="ed-sim" autocapitalize="off" autocorrect="off" spellcheck="false">
+    ${
+      s.simulations.length
+        ? `<label class="ed-field">Saved requests<select id="ed-saved"><option value="">New request</option>
+      ${s.simulations.map((item) => `<option value="${h(item.id)}" ${item.id === selected?.id ? 'selected' : ''}>${h(item.name)}</option>`).join('')}
+    </select></label>`
+        : ''
+    }
+    <div class="ed-fields">
  ${describedField('simulator', 'domain', 'Domain', `<input ${fieldAttributes('simulator', 'domain')} required placeholder="app.example.org">`)}
  ${describedField('simulator', 'method', 'Method', `<select ${fieldAttributes('simulator', 'method')}>${options(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'CONNECT', 'TRACE'], 'GET', h)}</select>`)}
  ${describedField('simulator', 'subject', 'Subject', `<input ${fieldAttributes('simulator', 'subject')} placeholder="user:alex, group:admins">`)}
  ${describedField('simulator', 'ip', 'IP address', `<input ${fieldAttributes('simulator', 'ip')} required value="127.0.0.1">`)}
  ${describedField('simulator', 'resource', 'Path', `<input ${fieldAttributes('simulator', 'resource')} value="/">`)}
- ${describedField('simulator', 'query', 'Query string', `<input ${fieldAttributes('simulator', 'query')} placeholder="page=1&amp;size=10">`)}</div>
- <p class="ed-note">This tests the draft rules locally. It does not send a request to the site or look up group membership.</p>
+ ${describedField('simulator', 'query', 'Query string', `<input ${fieldAttributes('simulator', 'query')} placeholder="page=1&amp;size=10">`)}
+ ${describedField('simulator', 'name', 'Request name', `<input ${fieldAttributes('simulator', 'name')} maxlength="80" placeholder="Staff wiki access">`)}
+ ${describedField('simulator', 'expected', 'Expected policy', `<select ${fieldAttributes('simulator', 'expected')}>${options(policies, 'deny', h)}</select>`)}</div>
+ <p class="ed-note">This tests draft rules locally without contacting the site or looking up groups. Saved requests run during preflight for your account. Use sample values and omit credentials.</p>
  <div class="ed-error" role="alert"></div><output></output>
- <div class="ed-footer"><button class="primary">Run simulation</button></div></form>`,
+ <div class="ed-footer">${selected ? button('Remove', 'remove-simulation', 'Trash2', ctx, 'danger') : ''}<button class="primary">Run simulation</button><button value="save">${selected ? 'Update request' : 'Save request'}</button></div></form>`,
   )
   const form = $('#ed-sim')
+  if ($('#ed-saved'))
+    $('#ed-saved').onchange = (e) =>
+      simulate(
+        ctx,
+        s.simulations.find((r) => r.id === e.target.value),
+      )
+  if (selected) {
+    for (const field of form.querySelectorAll('[name]')) field.value = selected[field.name]
+    const remove = form.querySelector('[data-editor="remove-simulation"]')
+    remove.onclick = () =>
+      run(
+        ctx,
+        async () => {
+          if (!confirm('Remove this saved request?')) return
+          s.simulations = (await api('remove-simulation', { id: selected.id })).simulations
+          if (form.isConnected) simulate(ctx)
+        },
+        remove,
+      )
+  }
+  form.oninput = () => form.querySelector('output').replaceChildren()
   form.onsubmit = (event) => {
     event.preventDefault()
     form.querySelector('output').innerHTML = ''
@@ -689,9 +817,24 @@ function simulate(ctx) {
     run(
       ctx,
       async () => {
-        const result = await api('simulate', Object.fromEntries(new FormData(form)))
-        form.querySelector('output').innerHTML =
-          `<div class="row">${result.index === -1 ? 'Default policy' : 'Matched rule ' + (result.index + 1)} ${policy(result.policy, h)}</div>`
+        const request = Object.fromEntries(new FormData(form))
+        if (event.submitter?.value === 'save') {
+          if (!request.name.trim()) {
+            form.elements.namedItem('name').focus()
+            throw Error('Enter a request name before saving.')
+          }
+          s.simulations = (await api('save-simulation', { ...request, id: selected?.id })).simulations
+          if (form.isConnected) {
+            simulate(
+              ctx,
+              s.simulations.find((r) => r.name === request.name.trim()),
+            )
+            ctx.toast('Request saved for preflight')
+          }
+          return
+        }
+        const result = await api('simulate', request)
+        form.querySelector('output').innerHTML = `<p>Draft simulation · ${outcome(result, h)}</p>`
       },
       event.submitter,
     )

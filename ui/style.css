@@ -699,6 +699,16 @@ summary {
 .risk.ok {
   color: var(--green);
 }
+.recovery {
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+.recovery button {
+  margin-left: auto;
+}
+#recovery-logs {
+  overflow-wrap: anywhere;
+}
 .risk.block,
 .risk.critical {
   color: var(--red);

@@ -649,6 +649,29 @@ dialog .cm-focused {
 #ed-sim > .ed-note {
   margin-block: 16px;
 }
+#ed-sim > label {
+  margin-bottom: 20px;
+}
+.finding {
+  flex-wrap: wrap;
+}
+.finding span {
+  flex: 1 1 12rem;
+}
+.finding button {
+  margin-left: auto;
+  color: var(--text);
+}
+.ed-results {
+  display: grid;
+  gap: 10px;
+}
+.ed-comparison {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 8px;
+  margin-block: 10px;
+}
 .ed-fields {
   row-gap: 22px;
 }

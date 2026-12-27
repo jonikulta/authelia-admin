@@ -18,6 +18,7 @@
   },
   "type": "module",
   "scripts": {
+    "setup": "node setup.js",
     "build": "esbuild ui/main.js --bundle --minify --outfile=public/app.js --target=es2022 --loader:.woff2=dataurl --loader:.woff=dataurl",
     "test": "node --test test/*.test.js",
     "start": "node server/main.js"

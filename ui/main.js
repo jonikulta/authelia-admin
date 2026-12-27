@@ -2,7 +2,7 @@ import '@fontsource-variable/inter/wght.css'
 import '@fontsource/ibm-plex-mono/latin-400.css'
 import './style.css'
 import './editors.css'
-import { renderEditor, mountEditor } from './editors.js'
+import { renderEditor, mountEditor, goToField, simulationResults } from './editors.js'
 import { parse } from 'yaml'
 import {
   Plus,
@@ -268,6 +268,7 @@ function login() {
 async function load() {
   try {
     s = await api('state')
+    if (s.recovery) s.recovery.cooldownEnd = Date.now() + s.recovery.cooldownMs
     s.data = Object.assign(
       Object.create(null),
       ...Object.entries(s.files)
@@ -357,10 +358,13 @@ function render() {
         ? `<button data-do="clear-logs" class="red" disabled>${icon('Trash2')}Clear logs</button>`
         : page === 'backups'
           ? `<button class="primary" data-do="backup">${icon('Plus')}Create snapshot</button>`
-          : ''
+          : editor && !s.stale
+            ? `<button data-do="validate">${icon('CircleCheck')}${s.pending ? 'Rerun' : 'Run'} preflight</button>`
+            : ''
   app.innerHTML = `<aside>${brand}<nav>${nav()}</nav><div class="account row"><b>${h(s.user.slice(0, 2).toUpperCase())}</b><div>${h(s.user)}<small>Administrator</small></div>${s.passwordless ? '' : `<button data-do="logout" aria-label="Sign out">${icon('LogOut')}</button>`}</div></aside>
  <div class="workspace"><header class="top between"><div class="row"><button id="menu" data-do="menu" aria-label="Navigation" aria-haspopup="dialog">${icon('Menu')}</button><span class="row muted">${icon('Server')}${h(s.status.name || 'Authelia')}</span>${icon('ChevronRight', 14)}<strong>${title}</strong></div><div class="row"><button class="quiet" aria-label="Review configuration and restart" data-do="review">${s.pending ? '<span class="amber">● Pending changes</span>' : icon('Check', 16) + ' No draft'}</button><button title="Refresh" aria-label="Refresh" data-do="refresh">${icon('RefreshCw')}</button>${status()}</div></header>
  <main class="content"><div class="heading between"><h1 tabindex="-1">${title}</h1><div class="actions">${controls}</div></div>
+ ${s.recovery ? `<div class="risk recovery">${icon('TriangleAlert')}<strong>Restart unconfirmed</strong><button data-do="recovery">Review recovery</button></div>` : ''}
  ${s.stale ? '<div class="risk block">Disk changed since staging. Review your draft in YAML Studio before discarding it.</div>' : ''}
  <div id="view">${editor ? renderEditor(page, ctx) : view()}</div></main></div>`
   if (page === 'logs') drawLogs()
@@ -638,41 +642,109 @@ function download(file, data) {
   el.click()
   setTimeout(() => URL.revokeObjectURL(el.href), 5000)
 }
-function reviewHTML({ checks, diff, ticket, phrase }, validate) {
-  return `<div class="stack">${checks.map((c) => '<div class="risk ' + c.level + '">' + icon(c.level === 'ok' ? 'CircleCheck' : 'TriangleAlert') + h(c.message) + '</div>').join('')}
- ${diff
+async function showRecovery() {
+  const { id, filesWritten, message, snapshot, time, cooldownEnd, after } = s.recovery
+  const available = s.backups.some((backup) => backup.id === snapshot)
+  modal(
+    'Restart recovery',
+    `<div class="stack">
+    <div class="risk">${icon('TriangleAlert')}Readiness unconfirmed · ${fmt(time)}</div>
+    <p>${h(message)} ${filesWritten ? 'The panel wrote the configuration files before requesting a restart.' : 'The panel requested a restart without writing any files.'}</p>
+    ${after !== s.base ? '<p class="risk block">The configuration on disk has changed since this restart.</p>' : ''}
+    <p class="muted">Startup may still finish. Recheck readiness without restarting Authelia.</p>
+    <div class="actions"><button class="primary" data-do="recheck" data-id="${h(id)}">${icon('RefreshCw')}Recheck readiness</button><span id="cooldown"></span></div>
+    ${
+      filesWritten
+        ? available
+          ? `<div class="actions"><button data-do="restore" data-id="${h(snapshot)}">${icon('History')}Compare &amp; restore</button>Review the snapshot taken immediately before this write.</div>`
+          : '<p class="risk block">The pre-change snapshot is unavailable.</p>'
+        : ''
+    }
+    <h3>Recent redacted logs</h3><div id="recovery-logs" class="stack">Loading logs…</div></div>`,
+  )
+  const cooldown = $('#cooldown')
+  const update = () => {
+    if (!cooldown.isConnected) return
+    const seconds = Math.ceil((cooldownEnd - Date.now()) / 1000)
+    cooldown.textContent =
+      seconds > 0 ? 'Restart cooldown · ' + seconds + 's remaining' : 'Restart cooldown complete'
+    if (seconds > 0) setTimeout(update, 1000)
+  }
+  update()
+  const tail = $('#recovery-logs')
+  try {
+    const { events, source } = await api('logs', { private: true })
+    tail.innerHTML =
+      events
+        .slice(0, 6)
+        .map(
+          (event) =>
+            `<div><small class="muted">${fmt(event.time)} · ${h(event.level)}</small><div class="message">${h(event.message)}</div></div>`,
+        )
+        .join('') || empty(source === 'Unavailable' ? 'Log source unavailable' : 'No recent events')
+  } catch {
+    tail.textContent = 'Log source unavailable'
+  }
+}
+async function previewUndo() {
+  const pending = dialog.querySelector('.dialog-body')
+  const { ticket, diff, clearsDraft } = await api('undo-preview')
+  if (!pending.isConnected) return
+  modal(
+    'Undo last change?',
+    `<div class="stack"><p>${clearsDraft ? 'This removes your only staged change.' : 'Earlier staged changes will be kept.'} Files on disk stay unchanged.</p>
+    ${diffHTML(diff, 'Current draft', 'After undo')}
+    <div class="actions"><button data-do="close">Cancel</button><button class="primary" data-do="undo" data-id="${h(ticket)}">Undo last change</button></div></div>`,
+  )
+}
+function diffHTML(diff, before = 'On disk', proposed = 'Proposed') {
+  return diff
+    .map(
+      ({ name, parts }) =>
+        '<details open><summary>' +
+        h(name) +
+        '</summary>' +
+        (parts.every((p) => !p.added && !p.removed)
+          ? '<p class="muted">No changes</p>'
+          : '<div class="two diff">' +
+            [false, true]
+              .map(
+                (after) =>
+                  '<div><h3>' +
+                  (after ? proposed : before) +
+                  '</h3><pre>' +
+                  parts
+                    .filter((p) => (after ? !p.removed : !p.added))
+                    .map(
+                      (p) =>
+                        '<span class="' +
+                        (p.added ? 'green' : p.removed ? 'red' : '') +
+                        '">' +
+                        h(p.value) +
+                        '</span>',
+                    )
+                    .join('') +
+                  '</pre></div>',
+              )
+              .join('') +
+            '</div>') +
+        '</details>',
+    )
+    .join('')
+}
+function reviewHTML({ checks, diff, ticket, phrase, simulations }, validate, restore = false) {
+  return `<div class="stack">
+ ${s.canUndo && !restore ? '<div class="actions"><button data-do="undo-preview">' + icon('History') + 'Undo last change</button></div>' : ''}
+ ${checks
    .map(
-     ({ name, parts }) =>
-       '<details open><summary>' +
-       h(name) +
-       '</summary>' +
-       (parts.every((p) => !p.added && !p.removed)
-         ? '<p class="muted">No changes on disk</p>'
-         : '<div class="two diff">' +
-           [false, true]
-             .map(
-               (after) =>
-                 '<div><h3>' +
-                 (after ? 'Proposed' : 'On disk') +
-                 '</h3><pre>' +
-                 parts
-                   .filter((p) => (after ? !p.removed : !p.added))
-                   .map(
-                     (p) =>
-                       '<span class="' +
-                       (p.added ? 'green' : p.removed ? 'red' : '') +
-                       '">' +
-                       h(p.value) +
-                       '</span>',
-                   )
-                   .join('') +
-                 '</pre></div>',
-             )
-             .join('') +
-           '</div>') +
-       '</details>',
+     (c, i) => `<div class="risk finding ${c.level}">
+   ${icon(c.level === 'ok' ? 'CircleCheck' : 'TriangleAlert')}<span>${h(c.message)}</span>
+   ${!restore && c.path ? `<button data-finding="${i}">Go to field</button>` : ''}
+ </div>`,
    )
    .join('')}
+ ${simulationResults(simulations, h)}
+ ${diffHTML(diff)}
  ${ticket ? `<form id="apply" class="stack sticky"><label class="row"><input type="checkbox" required>I reviewed the diff and approve restarting Authelia.</label>${phrase ? '<label>Type <code>' + h(phrase) + '</code> to confirm<input autocomplete="off" required name="phrase"></label>' : ''}<button class="danger">${icon('RotateCw')}Apply & restart</button></form>` : validate ? '<button data-do="review" class="primary">Review restart</button>' : ''}</div>`
 }
 async function review(op, id) {
@@ -688,8 +760,18 @@ async function review(op, id) {
   if (!pending.isConnected) return
   modal(
     op === 'validate' ? 'Configuration check' : id ? 'Restore snapshot' : 'Review restart',
-    reviewHTML(result, op === 'validate'),
+    reviewHTML(result, op === 'validate', !!id),
   )
+  for (const button of dialog.querySelectorAll('[data-finding]')) {
+    button.onclick = () =>
+      goToField(ctx, result.checks[button.dataset.finding].path, (target) => {
+        // Mount synchronously so the normal hashchange handler won't steal field focus.
+        close()
+        if (page !== target) history.pushState(null, '', '#' + target)
+        render()
+        focusPage()
+      })
+  }
   if (result.ticket)
     $('#apply').onsubmit = async (e) => {
       e.preventDefault()
@@ -705,6 +787,10 @@ async function review(op, id) {
         await load()
         toast('Authelia is ready')
       } catch (e) {
+        const previous = s?.recovery?.id
+        await load()
+        if (!s || $('#login')) return
+        if (s.recovery && s.recovery.id !== previous) return showRecovery()
         modal(
           'Operation stopped',
           '<p>' + h(e.message) + '</p><button data-do="refresh">Reload status</button>',
@@ -759,6 +845,26 @@ document.addEventListener('click', async (e) => {
         return login()
       case 'backup':
         return await save(op)
+      case 'undo-preview':
+        return await previewUndo()
+      case 'undo':
+        return await save(op, { ticket: id, confirm: true })
+      case 'recovery':
+        return await showRecovery()
+      case 'recheck': {
+        b.disabled = true
+        try {
+          const result = await api(op, { id })
+          await load()
+          if (!b.isConnected) return
+          if (s.recovery) return await showRecovery()
+          close()
+          toast(result.message)
+        } finally {
+          b.disabled = false
+        }
+        return
+      }
       case 'validate':
       case 'review':
       case 'restore':
