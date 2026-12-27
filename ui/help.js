@@ -1,4 +1,4 @@
-// Keys match the YAML paths used by the form editors.
+// Keys match the form controls, including positive names for inverted YAML flags.
 const database = {
   address: 'Where Authelia connects to the database server, including its port.',
   database: 'Name of the database that holds Authelia’s tables.',
@@ -63,8 +63,8 @@ export const fieldHelp = {
     'redis.password': 'Password Authelia uses to connect to Redis. Leave blank to keep the current value.',
   },
   totp: {
-    disable:
-      'True removes authenticator app codes as a sign-in option. Check that users have another second factor first.',
+    enabled:
+      'Allow authenticator app codes at sign-in. Before choosing No, check that users have another second factor.',
     issuer: 'Service name shown beside the account in the authenticator app.',
     period: 'How many seconds each code lasts before the app shows a new one.',
     skew: 'How many code intervals to accept on either side of the current one. A value of 1 also accepts the previous and next intervals.',
@@ -73,7 +73,7 @@ export const fieldHelp = {
       'Hash algorithm the app and server use to generate matching codes. Check app support before changing it.',
   },
   webauthn: {
-    disable: 'True turns off WebAuthn, including registered security keys and passkeys.',
+    enabled: 'Allow sign-in with registered WebAuthn security keys and passkeys.',
     enable_passkey_login:
       'Allow users to start sign-in with a passkey. A two-factor policy can still require another step.',
     display_name:
@@ -83,7 +83,7 @@ export const fieldHelp = {
       'Whether the device must verify the person with a PIN or biometrics. Preferred asks when available. Required rejects devices that cannot verify.',
   },
   duo_api: {
-    disable: 'True turns off Duo as a second factor. Users will need another method for protected apps.',
+    enabled: 'Allow Duo as a second factor. If you choose No, users need another method for protected apps.',
     hostname: 'The API hostname Duo assigns to this integration. Copy it from the Duo dashboard.',
     integration_key: 'Identifies the Authelia integration in your Duo account.',
     secret_key: 'Secret Duo provides for signing API requests. Keep it separate from the integration key.',
@@ -128,8 +128,8 @@ export const fieldHelp = {
       'Where Authelia listens for requests inside its container. The reverse proxy must reach this address and port.',
     asset_path:
       'Directory containing custom portal assets, such as a logo or favicon. This affects the sign-in portal.',
-    disable_healthcheck:
-      'True stops Authelia from preparing its container health check. Monitoring and restart checks may then fail.',
+    healthcheck_enabled:
+      'Let Authelia prepare its container health check for monitoring and restart checks.',
   },
   log: {
     level:
@@ -146,7 +146,7 @@ export const fieldHelp = {
       'Unique identifier the app sends to Authelia. It must match the client ID configured in the app.',
     client_name: 'Friendly application name people see when asked to approve access.',
     public:
-      'Choose true for an app that cannot keep a secret, such as a mobile app. This setting controls how the app authenticates. Access policies decide who can use it.',
+      'Choose Yes for an app that cannot keep a secret, such as a mobile app. This setting controls how the app authenticates. Access policies decide who can use it.',
     authorization_policy:
       'Which sign-in checks users must pass for this application. Use a policy such as two_factor or a named provider policy.',
     client_secret:

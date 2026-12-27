@@ -688,3 +688,63 @@ dialog .cm-focused {
   padding: 16px 18px;
   border-bottom: 1px solid var(--line);
 }
+.ed-boolean {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.ed-boolean legend {
+  padding: 0;
+  font-weight: 500;
+}
+.ed-boolean > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-block: 7px;
+}
+.ed-boolean label {
+  --tone: var(--accent);
+  display: flex;
+  flex: 1 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px;
+  min-height: 44px;
+  border: 1px solid #687289;
+  border-radius: 7px;
+  background: var(--bg);
+  cursor: pointer;
+}
+.ed-boolean label:has([value='true']) {
+  --tone: var(--green);
+}
+.ed-boolean label:has([value='false']) {
+  --tone: var(--red);
+}
+.ed-boolean input[type='radio'] {
+  margin: 0;
+  padding: 0;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--tone);
+  cursor: pointer;
+}
+.ed-boolean svg,
+.ed-boolean strong {
+  color: var(--tone, var(--amber));
+}
+.ed-boolean label:hover,
+.ed-boolean label:has(:checked) {
+  border-color: var(--tone);
+}
+.ed-boolean label:has(:checked) {
+  background: color-mix(in srgb, var(--tone) 12%, var(--bg));
+  box-shadow: inset 0 0 0 1px var(--tone);
+  font-weight: 700;
+}
+.ed-boolean label:focus-within {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}

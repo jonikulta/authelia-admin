@@ -1,3 +1,4 @@
+import { booleanAdapter, booleanField } from './boolean.js'
 import { fieldHelp, endpointHelp } from './help.js'
 import { clientMark, loadClientIcons } from './client-icons.js'
 import YAML from 'yaml'
@@ -9,7 +10,7 @@ import { linter } from '@codemirror/lint'
 const clientPath = ['identity_providers', 'oidc', 'clients']
 const rulePath = ['access_control', 'rules']
 const policies = ['deny', 'one_factor', 'two_factor', 'bypass']
-const bool = [true, false]
+const bool = 'boolean'
 const settings = {
   authentication_backend: [
     'Authentication',
@@ -69,7 +70,7 @@ const settings = {
   totp: [
     'App codes (TOTP)',
     [
-      ['disable', 'Disable app codes', bool],
+      ['disable', 'Enable app codes', bool],
       ['issuer', 'Issuer'],
       ['period', 'Period (seconds)', 'number'],
       ['skew', 'Skew', 'number'],
@@ -81,7 +82,7 @@ const settings = {
   webauthn: [
     'Passkeys & keys',
     [
-      ['disable', 'Disable WebAuthn', bool],
+      ['disable', 'Enable WebAuthn', bool],
       ['enable_passkey_login', 'Passkey login', bool],
       ['display_name', 'Service display name'],
       ['timeout', 'Timeout'],
@@ -92,7 +93,7 @@ const settings = {
   duo_api: [
     'Duo approvals',
     [
-      ['disable', 'Disable Duo', bool],
+      ['disable', 'Enable Duo', bool],
       ['hostname', 'Hostname'],
       ['integration_key', 'Integration key', 'secret'],
       ['secret_key', 'Secret key', 'secret'],
@@ -149,7 +150,7 @@ const settings = {
     [
       ['address', 'Listen address'],
       ['asset_path', 'Asset path'],
-      ['disable_healthcheck', 'Disable health check', bool],
+      ['disable_healthcheck', 'Enable health check', bool],
     ],
     'Control how the Authelia sign-in portal accepts requests, loads custom assets and reports its health.',
   ],
@@ -457,6 +458,7 @@ function field([key, label, kind], doc, ctx, group) {
   const node = doc.getIn(keys(key), true)
   const value = node?.toJSON()
   const name = `${fieldAttributes(group, key)} autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"`
+  if (kind === bool) return booleanField(group, key, label, value, ctx)
   if (kind === 'scopes') return scopeField(value, ctx)
   let input
   if (Array.isArray(kind)) {
@@ -499,7 +501,6 @@ function describedField(group, key, label, input, wide = false) {
 function formValue(input, kind) {
   const text = kind === 'secret' ? input.value : input.value.trim()
   if (!text) return undefined
-  if (kind === bool) return text === 'true'
   if (kind === 'number') return Number(text)
   if (kind === 'wrapped' && text.includes('\n')) throw Error('Use a single line for ' + input.name + '.')
   if (kind === 'list' || kind === 'lines')
@@ -567,8 +568,12 @@ function populateForm(ctx, path, fields, defaults, removeLabel) {
       root.dataset.dirty = 'true'
     }
     const action = (name) => form.querySelector('[data-editor="' + name + '"]')
-    const inputs = [...form.querySelectorAll('[name]')]
-    const original = inputs.map((i) => i.value)
+    // namedItem reads the selected value once per native radio group.
+    const inputs = fields.flatMap(([key, , kind]) => {
+      const adapter = kind === bool ? booleanAdapter(group, key) : null
+      const input = form.elements.namedItem(adapter?.name ?? key)
+      return input ? [{ key, kind, adapter, input, original: input.value }] : []
+    })
     const applyScopes = mode === 'form' && isClient ? bindScopes(form, doc) : null
     if (!CSS.supports('field-sizing', 'content')) {
       for (const field of form.querySelectorAll('.ed-wrap')) {
@@ -584,10 +589,10 @@ function populateForm(ctx, path, fields, defaults, removeLabel) {
     function collect() {
       if (mode === 'yaml') return parseMapping(view.state.doc.toString())
       const next = doc.clone()
-      inputs.forEach((input, index) => {
-        if (input.value === original[index]) return
-        const value = formValue(input, fields.find(([key]) => key === input.name)[2])
-        const keyPath = keys(input.name)
+      inputs.forEach(({ key, kind, adapter, input, original }) => {
+        if (input.value === original) return
+        const value = adapter ? adapter.toYaml(input.value) : formValue(input, kind)
+        const keyPath = keys(key)
         if (value === undefined) next.deleteIn(keyPath)
         else next.setIn(keyPath, value)
       })
@@ -787,6 +792,7 @@ export function goToField(ctx, path, openPage) {
     }
   }
   if (!input) return ctx.toast('Setting unavailable. Refresh and rerun preflight.')
+  if (input.matches('.ed-boolean')) input = input.querySelector(':checked') ?? input.querySelector('input')
   input.focus({ preventScroll: true })
   input.scrollIntoView({ block: 'center' })
 }

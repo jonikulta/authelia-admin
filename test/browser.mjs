@@ -1,4 +1,5 @@
 import { chromium, firefox, webkit } from 'playwright'
+import { parse } from 'yaml'
 import bcrypt from 'bcryptjs'
 import { fork } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -27,6 +28,9 @@ authentication_backend:
   ldap:
     user: uid=directory-admin,ou=service-accounts,ou=operations,dc=example,dc=org
     address: ldap://directory.example.org:389
+webauthn:
+  disable: true
+  enable_passkey_login: false
 session:
   secret: hidden-credential
   cookies:
@@ -336,6 +340,34 @@ try {
         await checkControls(expected)
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
       }
+      await page.tap('[data-editor="section:webauthn"]')
+      const webauthn = page.getByRole('group', { name: 'Enable WebAuthn' })
+      const yes = webauthn.getByRole('radio', { name: 'Yes' })
+      const no = webauthn.getByRole('radio', { name: 'No' })
+      assert.ok(await no.isChecked())
+      await no.press('ArrowLeft')
+      assert.ok(await yes.isChecked())
+      assert.deepEqual((await webauthn.ariaSnapshot()).match(/radio "[^"]+"( \[checked\])?/g), [
+        'radio "Yes" [checked]',
+        'radio "No"',
+        'radio "Inherit"',
+      ])
+      assert.ok(
+        await yes.evaluate(
+          (el) => el === document.activeElement && getComputedStyle(el.closest('label')).outlineStyle === 'solid',
+        ),
+      )
+      await page.tap('[data-editor=yaml]')
+      await page.tap('[data-editor=form]')
+      assert.ok(await yes.isChecked())
+      const login = page.getByRole('group', { name: 'Passkey login' })
+      await login.getByRole('radio', { name: 'Inherit' }).check()
+      const edit = page.waitForRequest('**/api/edit')
+      await stage.tap()
+      const [change] = (await edit).postDataJSON().changes
+      assert.deepEqual(change.path, ['webauthn'])
+      assert.deepEqual(parse(change.yaml), { disable: false })
+      await page.getByText('Pending changes', { exact: false }).waitFor()
       await navigate('clients')
       await page.fill('#ed-search', 'missing-client')
       await page.waitForSelector('#ed-no-clients')
@@ -429,9 +461,13 @@ try {
       await page.fill('dialog [name=grant_types]', 'authorization_code')
       await page.fill('dialog [name=redirect_uris]', '')
       await scope('email').check()
+      await page.getByRole('group', { name: 'Require PKCE' }).getByRole('radio', { name: 'Yes' }).check()
       await page.tap('dialog [type=submit]')
       await page.waitForSelector('dialog', { state: 'hidden' })
       const payload = (await staged).postData()
+      const client = parse(JSON.parse(payload).changes[0].yaml)
+      assert.equal(client.require_pkce, true)
+      assert.equal(client.public, false)
       assert.ok(payload.includes(digest) && !payload.includes(secret))
       await page.tap('[data-editor="client:1"]')
       for (const name of ['openid', 'tenant', 'legacy_app', 'email']) assert.ok(await scope(name).isChecked())
