@@ -19,7 +19,7 @@ COPY package.json ./
 USER node
 
 FROM runtime AS control
-ARG ADMIN_VERSION=0.2.1
+ARG ADMIN_VERSION=0.2.2
 LABEL org.opencontainers.image.title="Authelia Admin Control" \
       org.opencontainers.image.version="${ADMIN_VERSION}" \
       org.opencontainers.image.description="Docker control proxy for one Authelia container"
@@ -28,7 +28,7 @@ EXPOSE 8081
 CMD ["node", "server/proxy.js"]
 
 FROM runtime AS panel
-ARG ADMIN_VERSION=0.2.1
+ARG ADMIN_VERSION=0.2.2
 ENV ADMIN_VERSION=${ADMIN_VERSION}
 LABEL org.opencontainers.image.title="Authelia Admin Panel" \
       org.opencontainers.image.version="${ADMIN_VERSION}" \
