@@ -19,7 +19,7 @@ docker pull jonikulta/authelia-admin:latest
 docker pull jonikulta/authelia-control:latest
 ```
 
-The [panel image](https://hub.docker.com/r/jonikulta/authelia-admin/tags) targets Linux on AMD64 and ARM64 and includes the Authelia 4.39.28 validator. To pin this release, replace `latest` with `0.2.0` for both images in `.env` and the pull commands. For another Authelia release, [match the target](#match-the-target) before setup.
+The [panel image](https://hub.docker.com/r/jonikulta/authelia-admin/tags) targets Linux on AMD64 and ARM64 and includes the Authelia 4.39.28 validator. To pin this release, replace `latest` with `0.2.1` for both images in `.env` and the pull commands. For another Authelia release, [match the target](#match-the-target) before setup.
 
 The [control image](https://hub.docker.com/r/jonikulta/authelia-control/tags) runs the proxy on the private network. Keep the two image versions aligned. Older installations that omit `AUTHELIA_CONTROL_IMAGE` continue to run the proxy from the panel image.
 
@@ -81,10 +81,10 @@ If the public image's validator differs from your target, build a local panel im
 export TARGET=authelia
 target_image_id=$(docker inspect --format '{{.Image}}' "$TARGET")
 export AUTHELIA_IMAGE=$(docker image inspect --format '{{index .RepoDigests 0}}' "$target_image_id")
-docker build --build-arg AUTHELIA_IMAGE -t authelia-admin:0.2.0 .
+docker build --build-arg AUTHELIA_IMAGE -t authelia-admin:0.2.1 .
 ```
 
-Set `AUTHELIA_ADMIN_IMAGE=authelia-admin:0.2.0` and `PANEL_PULL_POLICY=never` in `.env` for the local build. Keep the pulled control image or build it with `docker build --target control -t authelia-control:0.2.0 .` and set `AUTHELIA_CONTROL_IMAGE=authelia-control:0.2.0`. For locally built images without repository digests, supply a matching trusted image explicitly. `SOCKET_PATH` selects another Unix socket, including a dedicated rootless daemon.
+Set `AUTHELIA_ADMIN_IMAGE=authelia-admin:0.2.1` and `PANEL_PULL_POLICY=never` in `.env` for the local build. Keep the pulled control image or build it with `docker build --target control -t authelia-control:0.2.1 .` and set `AUTHELIA_CONTROL_IMAGE=authelia-control:0.2.1`. For locally built images without repository digests, supply a matching trusted image explicitly. `SOCKET_PATH` selects another Unix socket, including a dedicated rootless daemon.
 
 ## Files and permissions
 

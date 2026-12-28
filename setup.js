@@ -131,7 +131,7 @@ async function setup(ask) {
   const stat = fs.statSync(socket)
   if (!stat.isSocket()) throw Error('Expected a Docker socket at ' + socket)
   const host = ['--host', 'unix://' + socket]
-  const image = env.AUTHELIA_ADMIN_IMAGE || 'authelia-admin:0.2.0'
+  const image = env.AUTHELIA_ADMIN_IMAGE || 'authelia-admin:0.2.1'
   if (!/^[\w][\w.:/@-]*$/.test(image))
     throw Error('Set AUTHELIA_ADMIN_IMAGE to a literal local image reference.')
   const config = (env.CONFIG_FILES || 'configuration.yml').split(',')

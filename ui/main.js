@@ -238,6 +238,7 @@ function render() {
   if (['logs', 'stats', 'overview'].includes(page)) poll()
 }
 function deferRefresh() {
+  if (page === 'overview' && $('#favorite-client-select')?.value) return true
   if (dialog.open || document.hidden) return true
   if (page !== 'logs' && $('#view :focus')) return true
   if (source === 'Loading') return false

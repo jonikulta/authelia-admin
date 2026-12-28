@@ -188,6 +188,7 @@ function modal(title, content) {
   if (!dialog.open) dialog.showModal()
   else dialog.querySelector('button').focus({ preventScroll: true })
   dialog.scrollTop = 0
+  dialog.querySelector('.dialog-body').scrollTop = 0
 }
 function close() {
   dialog.close()

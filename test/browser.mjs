@@ -189,6 +189,7 @@ try {
       await page.locator('aside nav a[aria-current][href="' + name + '"]').waitFor({ state: 'attached' })
       if (name === '#overview') {
         if (width === 1440) {
+          await page.locator('.recent .event').first().waitFor()
           await page.selectOption('#favorite-client-select', '0')
           await page.click('[data-id="favorite-client-select"]')
           await page.locator('.favorite-app').waitFor()
