@@ -1272,3 +1272,10 @@ dialog nav a {
     align-items: center;
   }
 }
+dialog:has(nav) .dialog-body { padding-block: 8px; }
+dialog nav small { margin-block: 6px 2px; }
+dialog nav a { height: 44px; margin: 0; }
+@media (max-width: 420px) {
+  .top .badge { display: none; }
+  .top .row {gap: 2px}
+}

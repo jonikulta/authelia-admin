@@ -168,6 +168,10 @@ try {
       console.error(err.message)
     })
     page.setDefaultTimeout(4500)
+    page.on('dialog', async (dialog) => {
+      if (dialog.type() === 'confirm') await dialog.accept()
+      else await dialog.dismiss()
+    })
     for (let attempt = 0; attempt < 30; attempt++) {
       try {
         await page.goto(origin)
@@ -184,9 +188,24 @@ try {
       await page.evaluate((hash) => (location.hash = hash), name)
       await page.locator('aside nav a[aria-current][href="' + name + '"]').waitFor({ state: 'attached' })
       if (name === '#overview') {
+        if (width === 1440) {
+          await page.selectOption('#favorite-client-select', '0')
+          await page.click('[data-id="favorite-client-select"]')
+          await page.locator('.favorite-app').waitFor()
+          await page.keyboard.press('Control+k')
+          await page.fill('#palette-query', 'wiki')
+          await page.keyboard.press('Enter')
+          await page.waitForSelector('dialog #ed-client-client_id')
+          await page.click('dialog [data-do=close]')
+          await page.evaluate(() => (location.hash = '#overview'))
+          await page.locator('.favorite-app').waitFor()
+        }
         const panel = page.locator('.panel-version')
         assert.match(await panel.innerText(), /v\d+\.\d+\.\d+/)
-        assert.equal(await panel.locator('a').getAttribute('href'), 'https://github.com/jonikulta/authelia-admin')
+        assert.equal(
+          await panel.locator('a').getAttribute('href'),
+          'https://github.com/jonikulta/authelia-admin',
+        )
         await page.route('**/api/check-updates', (route) =>
           route.fulfill({ json: { latest: '0.12.3', available: true } }),
         )
@@ -354,7 +373,8 @@ try {
       ])
       assert.ok(
         await yes.evaluate(
-          (el) => el === document.activeElement && getComputedStyle(el.closest('label')).outlineStyle === 'solid',
+          (el) =>
+            el === document.activeElement && getComputedStyle(el.closest('label')).outlineStyle === 'solid',
         ),
       )
       await page.tap('[data-editor=yaml]')
@@ -396,8 +416,10 @@ try {
           await checkControls('generated password')
           if (engine === 'chromium') {
             await page.tap('[data-editor=copy-password]')
-            await page.waitForFunction(async () =>
-              (await navigator.clipboard.readText()) === document.querySelector('.ed-generated textarea').value,
+            await page.waitForFunction(
+              async () =>
+                (await navigator.clipboard.readText()) ===
+                document.querySelector('.ed-generated textarea').value,
             )
           }
         }

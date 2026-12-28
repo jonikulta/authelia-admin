@@ -1,0 +1,123 @@
+.palette {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.palette-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 13px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--line);
+  color: var(--muted);
+}
+.palette-search input {
+  width: 100%;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+.palette-search input:focus {
+  box-shadow: none;
+}
+.palette #palette-results {
+  display: grid;
+  gap: 4px;
+  max-height: 54vh;
+  overflow: auto;
+}
+.palette-result,
+.favorite-app {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  color: var(--text);
+  cursor: pointer;
+}
+.palette-result:hover,
+.palette-result:focus-visible,
+.favorite-app:hover {
+  background: var(--line);
+}
+.palette-result > span:first-child {
+  color: var(--accent);
+}
+.palette-result > span:nth-child(2),
+.favorite-app span {
+  display: grid;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+.palette-result small,
+.favorite-app small {
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.palette-result kbd {
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--muted);
+}
+.palette-favorites {
+  margin-top: 16px;
+}
+.favorite-app {
+  padding-left: 0;
+}
+.favorite-app > svg:first-child {
+  color: var(--accent);
+}
+.favorite-pin {
+  display: flex;
+  gap: 8px;
+  margin: 12px 0;
+}
+.favorite-pin select {
+  flex: 1;
+  min-width: 0;
+}
+
+.palette-favorites {
+  padding: 18px;
+  margin-block: 18px;
+}
+.palette-favorites header,
+.favorite-pin {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.favorite-pin {
+  margin-block: 12px;
+}
+.favorite-pin select {
+  flex: 1;
+  min-width: min(100%, 160px);
+  max-width: 100%;
+}
+.palette-result,
+.favorite-app {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  justify-content: start;
+}
+.palette-result b,
+.favorite-app b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
