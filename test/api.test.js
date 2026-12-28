@@ -490,13 +490,102 @@ identity_providers:
   assert.equal(restored.rev, callback.rev)
   assert.deepEqual(restored.files, callback.files)
   assert.ok(restored.pending)
-  assert.equal(restored.canUndo, false)
+  assert.equal(restored.canUndo, true)
+  assert.equal(restored.canRedo, true)
   const review = await request('review')
   const changes = review.diff[0].parts.filter((p) => p.added || p.removed)
   assert.equal(changes.length, 2)
   assert.ok(changes.every((p) => /wiki.example.org\/(old|new)/.test(p.value)))
   await request('undo', { ticket: preview.ticket, confirm: true }, 400)
   assert.equal(fs.readFileSync(config, 'utf8'), original)
+  assert.equal(restarts(), 0)
+})
+
+test('drift reconciliation keeps independent edits and asks about shared callbacks', async (t) => {
+  const { request, login, config, restarts } = await setup(t)
+  const original = `theme: dark
+identity_providers:
+  oidc:
+    clients:
+      - client_id: wiki
+        client_secret: $argon2id$original-test-secret
+        redirect_uris:
+          - https://wiki.example.org/old
+`
+  fs.writeFileSync(config, original)
+  await login()
+  await request('save', { name: 'configuration.yml', source: original.replace('/old', '/staged') })
+  fs.writeFileSync(config, original.replace('dark', 'light'))
+  const stale = await request('state')
+  const preview = await request('reconcile-preview')
+  assert.deepEqual(preview.conflicts, [])
+  assert.match(JSON.stringify(preview.diff), /staged/)
+  assert.equal((await request('state')).rev, stale.rev)
+  fs.writeFileSync(config, original.replace('dark', 'light').replace('/old', '/concurrent'))
+  await request('reconcile', { ticket: preview.ticket, confirm: true }, 400)
+  await request('state')
+  const conflict = await request('reconcile-preview')
+  assert.equal(conflict.conflicts.length, 1)
+  assert.equal(conflict.ticket, undefined)
+  const chosen = await request('reconcile-preview', { choices: ['draft'] })
+  await request('reconcile', { ticket: chosen.ticket, confirm: true })
+  const merged = await request('state')
+  assert.equal(merged.stale, false)
+  assert.match(merged.files['configuration.yml'], /theme: light/)
+  assert.match(merged.files['configuration.yml'], /wiki.example.org\/staged/)
+  assert.ok((await request('review')).ticket)
+  assert.equal(restarts(), 0)
+})
+
+test('partial client restore keeps unrelated settings and supports comparison, labels and undo/redo', async (t) => {
+  const { request, login, config } = await setup(t)
+  fs.appendFileSync(
+    config,
+    `identity_providers:
+  oidc:
+    clients:
+      - client_id: wiki
+        client_secret: original-test-secret
+`,
+  )
+  await login()
+  const { id } = await request('backup')
+  await request('label-snapshot', { id, name: 'First', pinned: true })
+  fs.writeFileSync(config, 'theme: auto\n')
+  await request('state')
+  const history = await request('versions')
+  assert.equal(history[0].name, 'First')
+  assert.match(history[0].changes.join(','), /Removed client wiki/)
+  assert.match(JSON.stringify(await request('compare-versions', { from: id, to: 'disk' })), /wiki/)
+  assert.deepEqual((await request('partial-preview', { id })).clients, ['wiki'])
+  const preview = await request('partial-preview', { id, kind: 'client', index: 0 })
+  await request('partial-restore', { ticket: preview.ticket, confirm: true })
+  const staged = await request('state')
+  assert.match(staged.files['configuration.yml'], /theme: auto/)
+  assert.match(staged.files['configuration.yml'], /client_id: wiki/)
+  await request('undo', { ticket: (await request('undo-preview')).ticket, confirm: true })
+  assert.equal((await request('state')).pending, false)
+  await request('redo', { ticket: (await request('redo-preview')).ticket, confirm: true })
+  assert.equal((await request('state')).rev, staged.rev)
+})
+
+test('encrypted archives can be verified and staged in an empty state volume using an escrowed key', async (t) => {
+  const source = await setup(t)
+  await source.login()
+  const { id } = await source.request('backup')
+  const archive = await source.request('archive-export', { id })
+  const { request, login, config, restarts } = await setup(t, {
+    KEY_FILE: path.join(path.dirname(source.config), 'storage_key'),
+  })
+  fs.writeFileSync(config, 'theme: auto\n')
+  await login()
+  await request('archive-preview', { archive: { ...archive, data: archive.data.slice(5) } }, 400)
+  const preview = await request('archive-preview', { archive })
+  assert.deepEqual(preview.names, ['configuration.yml', 'session.yaml'])
+  assert.equal((await request('state')).pending, false)
+  await request('archive-import', { ticket: preview.ticket, confirm: true })
+  assert.match((await request('state')).files['configuration.yml'], /theme: dark/)
+  assert.ok((await request('review')).ticket)
   assert.equal(restarts(), 0)
 })
 
@@ -537,4 +626,81 @@ test('undo requires a confirmed preview tied to the session, draft, prior conten
   const final = await request('undo-preview')
   await request('undo', { ticket: final.ticket, confirm: true })
   assert.equal((await request('state')).pending, false)
+})
+
+test('trusted proxy viewer and editor roles enforce read and write boundaries on direct API calls', async (t) => {
+  const { request, restarts } = await setup(t, {
+    TRUSTED_PROXIES: '127.0.0.1/32',
+    EDITOR_USERS: 'alice',
+    VIEWER_USERS: 'bob',
+  })
+  const viewer = { 'remote-user': 'bob' },
+    editor = { 'remote-user': 'alice' }
+  const state = await request('state', {}, 200, viewer)
+  assert.equal(state.role, 'viewer')
+  assert.deepEqual(state.files, {})
+  await request('simulate', { domain: 'example.org' }, 200, viewer)
+  await request('logs', {}, 200, viewer)
+  await request('logs', { private: false }, 403, viewer)
+  await request('edit', {}, 403, viewer)
+  await request('state', {}, 401, { 'remote-user': 'nobody' })
+  assert.equal((await request('state', {}, 200, editor)).role, 'editor')
+  await request('edit', { changes: [{ path: ['theme'], value: 'light' }] }, 200, editor)
+  assert.ok((await request('state', {}, 200, editor)).pending)
+  const result = await request('validate', {}, 200, editor)
+  assert.ok(result.checks.length)
+  assert.equal(result.ticket, undefined)
+  await request('validate', { restore: 'test' }, 403, editor)
+  for (const op of [
+    'review',
+    'apply',
+    'backup',
+    'archive-import',
+    'recheck',
+    'clear-logs',
+    'partial-restore',
+  ])
+    await request(op, { confirm: true }, 403, editor)
+  assert.equal(restarts(), 0)
+})
+
+test('independent review binds another administrator to a live submission and invalidates on change', async (t) => {
+  const { request, restarts, config } = await setup(t, {
+    PASSWORD_FILE: '',
+    TRUSTED_PROXIES: '127.0.0.1/32',
+    ADMIN_USERS: 'first,second',
+    REQUIRE_APPROVAL: 'true',
+  })
+  const as =
+    (user) =>
+    (op, body = {}, status = 200) =>
+      request(op, body, status, { 'remote-user': user })
+  const first = as('first'),
+    second = as('second')
+  const stage = (value) => first('edit', { changes: [{ path: ['theme'], value }] })
+  const apply = ({ ticket, phrase }) => ({ ticket, phrase, confirm: true, note: 'Change theme' })
+  async function submit() {
+    await first('state')
+    const result = await first('apply', apply(await first('review')))
+    assert.equal(result.submitted, true)
+    assert.equal(restarts(), 0)
+    return (await first('state')).submissions[0].id
+  }
+  await first('state')
+  await stage('light')
+  const submission = await submit()
+  await first('review', { submission }, 400)
+  await second('state')
+  const review = await second('review', { submission })
+  assert.ok(review.ticket)
+  await first('state')
+  await stage('auto')
+  await second('state')
+  await second('review', { submission }, 400)
+  const next = await submit()
+  await second('state')
+  await second('apply', apply(await second('review', { submission: next })))
+  assert.equal(restarts(), 1)
+  assert.match(fs.readFileSync(config, 'utf8'), /theme: auto/)
+  assert.equal((await first('state')).pending, false)
 })
