@@ -12,7 +12,7 @@ x-hardening: &hardening
 services:
   authelia-admin:
     <<: *hardening
-    image: ${AUTHELIA_ADMIN_IMAGE:-authelia-admin:0.1.2}
+    image: ${AUTHELIA_ADMIN_IMAGE:-authelia-admin:0.2.0}
     pull_policy: ${PANEL_PULL_POLICY:-never}
     depends_on: [authelia-control]
     networks: [service-network, control]
@@ -33,6 +33,20 @@ services:
       KEEP: ${KEEP:-30}
       LOG_FILE: ${LOG_FILE:-}
       READINESS_URL: ${READINESS_URL:-}
+      EDITOR_USERS: "${EDITOR_USERS:-}"
+      VIEWER_USERS: "${VIEWER_USERS:-}"
+      REQUIRE_APPROVAL: "${REQUIRE_APPROVAL:-}"
+      BACKUP_INTERVAL_HOURS: "${BACKUP_INTERVAL_HOURS:-}"
+      VERIFY_INTERVAL_HOURS: "${VERIFY_INTERVAL_HOURS:-}"
+      BACKUP_DIR: "${BACKUP_DIR:-}"
+      OIDC_DISCOVERY_URL: "${OIDC_DISCOVERY_URL:-}"
+      APPLICATION_CHECK_URLS: "${APPLICATION_CHECK_URLS:-}"
+      INSIGHTS_DAYS: "${INSIGHTS_DAYS:-}"
+      INSIGHTS_LABELS: "${INSIGHTS_LABELS:-}"
+      ALERT_WEBHOOK_FILE: "${ALERT_WEBHOOK_FILE:-}"
+      ALERT_EVENTS: "${ALERT_EVENTS:-}"
+      ALERT_FAILURE_PERCENT: "${ALERT_FAILURE_PERCENT:-}"
+      ALERT_MIN_REQUESTS: "${ALERT_MIN_REQUESTS:-}"
       CONTROL_URL: http://authelia-control:8081
     secrets: [panel_password, storage_key, control]
     volumes:
@@ -49,7 +63,7 @@ services:
 
   authelia-control:
     <<: *hardening
-    image: ${AUTHELIA_CONTROL_IMAGE:-${AUTHELIA_ADMIN_IMAGE:-authelia-admin:0.1.2}}
+    image: ${AUTHELIA_CONTROL_IMAGE:-${AUTHELIA_ADMIN_IMAGE:-authelia-admin:0.2.0}}
     pull_policy: ${PANEL_PULL_POLICY:-never}
     command: ["node", "server/proxy.js"]
     healthcheck:

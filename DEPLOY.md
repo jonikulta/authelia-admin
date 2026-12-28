@@ -19,7 +19,7 @@ docker pull jonikulta/authelia-admin:latest
 docker pull jonikulta/authelia-control:latest
 ```
 
-The [panel image](https://hub.docker.com/r/jonikulta/authelia-admin/tags) currently targets Linux on AMD64 and includes the Authelia 4.39.28 validator. To pin this release, replace `latest` with `0.1.2` for both images in `.env` and the pull commands. For another Authelia release, [match the target](#match-the-target) before setup.
+The [panel image](https://hub.docker.com/r/jonikulta/authelia-admin/tags) targets Linux on AMD64 and ARM64 and includes the Authelia 4.39.28 validator. To pin this release, replace `latest` with `0.2.0` for both images in `.env` and the pull commands. For another Authelia release, [match the target](#match-the-target) before setup.
 
 The [control image](https://hub.docker.com/r/jonikulta/authelia-control/tags) runs the proxy on the private network. Keep the two image versions aligned. Older installations that omit `AUTHELIA_CONTROL_IMAGE` continue to run the proxy from the panel image.
 
@@ -81,10 +81,10 @@ If the public image's validator differs from your target, build a local panel im
 export TARGET=authelia
 target_image_id=$(docker inspect --format '{{.Image}}' "$TARGET")
 export AUTHELIA_IMAGE=$(docker image inspect --format '{{index .RepoDigests 0}}' "$target_image_id")
-docker build --build-arg AUTHELIA_IMAGE -t authelia-admin:0.1.2 .
+docker build --build-arg AUTHELIA_IMAGE -t authelia-admin:0.2.0 .
 ```
 
-Set `AUTHELIA_ADMIN_IMAGE=authelia-admin:0.1.2` and `PANEL_PULL_POLICY=never` in `.env` for the local build. Keep the pulled control image or build it with `docker build --target control -t authelia-control:0.1.2 .` and set `AUTHELIA_CONTROL_IMAGE=authelia-control:0.1.2`. For locally built images without repository digests, supply a matching trusted image explicitly. `SOCKET_PATH` selects another Unix socket, including a dedicated rootless daemon.
+Set `AUTHELIA_ADMIN_IMAGE=authelia-admin:0.2.0` and `PANEL_PULL_POLICY=never` in `.env` for the local build. Keep the pulled control image or build it with `docker build --target control -t authelia-control:0.2.0 .` and set `AUTHELIA_CONTROL_IMAGE=authelia-control:0.2.0`. For locally built images without repository digests, supply a matching trusted image explicitly. `SOCKET_PATH` selects another Unix socket, including a dedicated rootless daemon.
 
 ## Files and permissions
 
@@ -178,3 +178,20 @@ If you see **“Operation failed. Check file access and input types.”** or **�
 1. If a file is missing, verify the directory bind and the filenames in `CONFIG_FILES` and `VALUES_FILES`. If ownership changed, correct the [Authelia startup settings](#files-and-permissions) first. Recreate the Authelia service if you changed its Compose settings.
 2. Restore access to the affected file on the host. For example, on a Linux host with POSIX ACLs and a panel running as host UID 1000, `sudo setfacl -m u:1000:r /srv/authelia/config/configuration.yml` restores read access. Substitute your host UID and path. This repairs the current file only. Avoid granting everyone read access or changing ownership of the entire configuration directory.
 3. Repeat the check, click **Retry** and verify the applied change before submitting it again. The change may already be live. Confirm that the next staging apply and restart preserve access.
+
+
+## Roles and independent review
+
+With forward authentication, list each proxy identity in exactly one comma-separated variable. The panel checks the trusted TCP peer and the authenticated `Remote-User` header on every proxy request. Remove incoming identity headers at the proxy before setting them from the authentication result.
+
+| Variable | Permissions |
+| --- | --- |
+| `VIEWER_USERS` | Dashboard counts, private log tail, log statistics and simulations against disk |
+| `EDITOR_USERS` | Viewer features plus masked configuration, personal drafts, preflight, client diagnostics and Health |
+| `ADMIN_USERS` | All features including audit, Insights, log identifiers, backup operations, restore and restart |
+
+Local password sessions and passwordless access retain administrator privileges. Disable both to enforce proxy-only roles. Keep at least one proxy administrator and an independent path to the host. A proxy identity named `admin` conflicts with the local password identity when local login is enabled.
+
+Set `REQUIRE_APPROVAL=true` with at least two distinct proxy administrators, `PASSWORD_FILE=` and `PANEL_PASSWORDLESS=false` for independent publication. After review, the first administrator submits the revision. Another administrator refreshes the panel, selects **Review submission**, checks the diff and confirms apply. This also covers restarts without edits and snapshot restores. The panel verifies the source draft, disk and reviewed candidate before applying. Changing the submitted draft invalidates the request. An approver's own draft stays separate and may need reconciliation. Change notes enter the audit log, so keep secrets out of them.
+
+See [backup recovery](docs/recovery.md) for scheduled snapshots and [operational checks](docs/operations.md) for optional reporting and alerts. Configure extra mounts for external archives and webhook secrets before setting their paths.
