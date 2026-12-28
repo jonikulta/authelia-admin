@@ -1,0 +1,65 @@
+.ops-checks article {
+  display: grid;
+  grid-template-columns: 105px 1fr auto;
+  gap: 12px;
+  padding: 18px;
+}
+.ops-checks article + article {
+  border-top: 1px solid var(--line);
+}
+.ops-checks a {
+  color: var(--accent);
+}
+.ops-counters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  gap: 12px;
+}
+.ops-counters h2 {
+  margin-top: 5px;
+}
+.ops-chart {
+  display: flex;
+  gap: 2px;
+  height: 135px;
+}
+.ops-chart > div {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: end;
+  background: var(--bg);
+  border-radius: 3px;
+  overflow: hidden;
+}
+.ops-grid {
+  display: grid;
+  grid-template-columns: 32px repeat(24, 1fr);
+  gap: 3px;
+}
+.ops-grid span {
+  border-radius: 3px;
+}
+.ops-grid small {
+  font-size: 11px;
+  color: var(--muted);
+}
+.ops-chart > .ops-gap,
+.ops-grid .ops-gap {
+  background: repeating-linear-gradient(45deg, var(--bg), var(--bg) 3px, var(--line) 3px, var(--line) 6px);
+}
+.ops-scroll {
+  max-height: 14rem;
+  overflow: auto;
+  margin-top: 8px;
+  font-size: 13px;
+}
+@media (max-width: 660px) {
+  .ops-checks article {
+    grid-template-columns: 1fr;
+  }
+  .ops-chart,
+  .ops-grid {
+    gap: 1px;
+  }
+}

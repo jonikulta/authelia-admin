@@ -55,13 +55,20 @@ export async function status() {
 }
 export async function readiness(previousStarted) {
   const current = await status()
-  const result = (message, ready = false) => ({ ready, status: current, message })
+  const result = (message, ready = false) => ({
+    ready,
+    status: current,
+    message,
+  })
   if (!current.started) return result('Cannot inspect the target container.')
   if (current.status !== 'running') return result('The target container is not running.')
   if (current.started === previousStarted) return result('The container start time has not changed.')
   if (READINESS_URL) {
     try {
-      const r = await fetch(READINESS_URL, { signal: AbortSignal.timeout(2000), redirect: 'error' })
+      const r = await fetch(READINESS_URL, {
+        signal: AbortSignal.timeout(2000),
+        redirect: 'error',
+      })
       if (!r.ok) return result('Readiness endpoint returned HTTP ' + r.status + '.')
     } catch {
       return result('Could not reach the readiness endpoint.')
@@ -73,7 +80,10 @@ export async function restart(previousStarted) {
   try {
     await control('restart')
   } catch {
-    return { ready: false, message: 'The control proxy did not confirm the restart request.' }
+    return {
+      ready: false,
+      message: 'The control proxy did not confirm the restart request.',
+    }
   }
   let result
   for (let i = 0; i < 30; i++) {
@@ -274,5 +284,60 @@ export async function logs(privacy = true, checkpoint) {
     }
   } catch {
     return { source: 'Unavailable', events: [] }
+  }
+}
+
+// A collector cursor is independent of the operator's "clear live logs" checkpoint.
+// Consume complete file records in batches, never dropping the head of a busy interval.
+export async function collectLogs(cursor, file = LOG_FILE) {
+  if (!file) {
+    const lines = (await dockerTail()).filter(Boolean)
+    const last = lines.length ? hash(lines.at(-1)) : undefined
+    const index = cursor?.last ? lines.findLastIndex((line) => hash(line) === cursor.last) : -1
+    return {
+      events: lines.slice(index + 1).map((line) => event(line)),
+      cursor: { last },
+      gap: !!cursor?.last && index < 0,
+    }
+  }
+  const fd = fs.openSync(file, 'r')
+  try {
+    const { size, dev, ino } = fs.fstatSync(fd)
+    const valid =
+      cursor &&
+      cursor.dev === dev &&
+      cursor.ino === ino &&
+      size >= cursor.size &&
+      boundary(fd, cursor.size) === cursor.fingerprint
+    const start = valid ? cursor.size : cursor ? 0 : Math.max(0, size - 2 ** 21)
+    const buf = Buffer.alloc(Math.min(size - start, 2 ** 21))
+    const bytes = fs.readSync(fd, buf, 0, buf.length, start)
+    let end = 0
+    for (let n = 0; n < 10000; ++n) {
+      const next = buf.indexOf(10, end)
+      if (next === -1 || next >= bytes) break
+      end = next + 1
+    }
+    const skip = !end && bytes === 2 ** 21
+    const offset = start + (skip ? bytes : end)
+    const lines = buf.toString('utf8', 0, end).split('\n')
+    if ((!valid && start) || cursor?.skip) lines.shift()
+    return {
+      events: lines.filter(Boolean).map((line) => event(line)),
+      cursor: {
+        dev,
+        ino,
+        size: offset,
+        fingerprint: boundary(fd, offset),
+        skip,
+      },
+      gap:
+        skip ||
+        (!!cursor && !valid) ||
+        (end > 0 && end < size - start && buf.indexOf(10, end) !== -1) ||
+        bytes < size - start,
+    }
+  } finally {
+    fs.closeSync(fd)
   }
 }
