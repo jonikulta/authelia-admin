@@ -392,6 +392,9 @@ document.addEventListener('click', async (e) => {
     switch (op) {
       case 'simulate-event':
         return await simulateFromLog(ctx, filtered[Number(id)])
+      case 'rule-event':
+        if (s.role !== 'viewer') return openField(['access_control', 'rules', Number(id), 'domain'])
+        return
       case 'client-event':
         return await clientDiagnostics(ctx, Number(id))
       case 'palette':

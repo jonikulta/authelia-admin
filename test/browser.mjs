@@ -79,7 +79,7 @@ const child = fork('server/main.js', [], {
           level: i % 7 ? 'info' : 'warn',
           msg: i % 7 ? 'Access granted' : 'Access denied',
           ...(i === 199
-            ? { oidc_client_id: 'portal', stack: 'x'.repeat(2200) + '\nstack-end' }
+            ? { oidc_client_id: 'portal', domain: 'cloud.example.org', stack: 'x'.repeat(2200) + '\nstack-end' }
             : i === 198
               ? {
                   msg: "The registered client with id 'whatsupdocker-proto' is configured to only support 'client_secret_basic'.",
@@ -220,7 +220,19 @@ try {
         assert.equal(await canvas.evaluate((el) => el.getContext('2d').getImageData(0, 0, 1, 1).data[3]), 0)
         assert.ok(await page.locator('.ed-mark').last().textContent())
       }
-      if (name === '#logs') await page.waitForSelector('.log-row')
+      if (name === '#logs') {
+        await page.waitForSelector('.log-row')
+        if (width === 1440) {
+          const first = page.locator('.log-row').first()
+          await first.locator('summary').click()
+          await first.locator('[data-do="rule-event"]').click()
+          await page.waitForSelector('#ed-rule-domain')
+          assert.equal(await page.inputValue('#ed-rule-domain'), 'cloud.example.org')
+          await page.click('dialog [data-editor=cancel]')
+          await page.goBack()
+          await page.waitForSelector('.log-row')
+        }
+      }
       await page.evaluate(async () => {
         await document.fonts.ready
       })

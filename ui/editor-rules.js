@@ -11,6 +11,7 @@ import {
   run,
 } from './editor-common.js'
 import { populateForm, fieldAttributes, describedField } from './editor-form.js'
+import { hostFromLog } from './log-host.js'
 const ruleFields = [
   ['policy', 'Policy', policies],
   ['methods', 'HTTP methods', 'list'],
@@ -325,7 +326,7 @@ export function simulateFromLog(ctx, event) {
   const groups = sequence(m.groups).map(clean).filter(Boolean)
   const subject = [...(user ? ['user:' + user] : []), ...groups.map((g) => 'group:' + g)].join(', ')
   simulate(ctx, null, {
-    domain: clean(m.domain || m.host || url?.hostname || event.domain).split(':')[0],
+    domain: hostFromLog(event),
     method: clean(m.request_method || m.method).toUpperCase() || 'GET',
     ip: clean(event.ip || m.remote_ip),
     resource: clean(m.path || m.request_path || url?.pathname || m.request_uri).split(/[?#]/)[0] || '/',

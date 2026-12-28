@@ -34,24 +34,24 @@ docker pull jonikulta/authelia-control:latest
 
 **Before your first production apply**, [check file access after an Authelia restart](DEPLOY.md#check-file-access-after-apply). The wizard checks current permissions. A restart can change ownership and leave the console unable to read the configuration even when Authelia is healthy.
 
-The [control image](https://hub.docker.com/r/jonikulta/authelia-control/tags) starts the proxy on port 8081 on a private network. Only the control container mounts the Docker socket. To pin the current release, replace `latest` with `0.2.2` for both images in the pull commands and `.env`.
+The [control image](https://hub.docker.com/r/jonikulta/authelia-control/tags) starts the proxy on port 8081 on a private network. Only the control container mounts the Docker socket. To pin the current release, replace `latest` with `0.2.3` for both images in the pull commands and `.env`.
 
 See the [example Compose file](examples/docker-compose.example.yml) for a deployment that pulls both images on every `docker compose up`. Follow the [example instructions](DEPLOY.md#example-compose-deployment) to connect it to an existing Authelia container.
 
 ## Build and distribute
 
-Build both images from the project root. For a local deployment, set `AUTHELIA_ADMIN_IMAGE=authelia-admin:0.2.2`, `AUTHELIA_CONTROL_IMAGE=authelia-control:0.2.2` and `PANEL_PULL_POLICY=never` in `.env`.
+Build both images from the project root. For a local deployment, set `AUTHELIA_ADMIN_IMAGE=authelia-admin:0.2.3`, `AUTHELIA_CONTROL_IMAGE=authelia-control:0.2.3` and `PANEL_PULL_POLICY=never` in `.env`.
 
 ```sh
-docker build --target panel -t authelia-admin:0.2.2 .
-docker build --target control -t authelia-control:0.2.2 .
+docker build --target panel -t authelia-admin:0.2.3 .
+docker build --target control -t authelia-control:0.2.3 .
 ```
 
 To publish a release, sign in to a Docker Hub namespace you control. Check that the pinned validator matches the supported Authelia release. Include the `latest` tags when promoting the release.
 
 ```sh
 export NAMESPACE=jonikulta
-export VERSION=0.2.2
+export VERSION=0.2.3
 docker buildx build --platform linux/amd64,linux/arm64 --target panel --build-arg ADMIN_VERSION="$VERSION" \
   -t "$NAMESPACE/authelia-admin:$VERSION" -t "$NAMESPACE/authelia-admin:latest" --push .
 docker buildx build --platform linux/amd64,linux/arm64 --target control --build-arg ADMIN_VERSION="$VERSION" \
@@ -171,7 +171,7 @@ The browser test signs in and visits all views at desktop and phone widths, chec
 
 ### Real container lifecycle
 
-After building both images locally, run `AUTHELIA_CONTROL_IMAGE=authelia-control:0.2.2 python3 test/staging.py` from this directory on a Linux test host with a local Docker Engine. This opt-in test needs Docker access and uses the bundled proxy with its socket mount. The fixture runs a separate instance using the image's bundled Authelia binary, a disabled synthetic account and unique random secrets. The test creates a private network, publishes zero ports, applies a theme edit, verifies a new start timestamp and HTTP readiness, waits out the restart cooldown and restores the previous YAML. It checks creation of both recovery snapshots. Expect about 80 seconds. The cleanup targets only the randomly named test services and network.
+After building both images locally, run `AUTHELIA_CONTROL_IMAGE=authelia-control:0.2.3 python3 test/staging.py` from this directory on a Linux test host with a local Docker Engine. This opt-in test needs Docker access and uses the bundled proxy with its socket mount. The fixture runs a separate instance using the image's bundled Authelia binary, a disabled synthetic account and unique random secrets. The test creates a private network, publishes zero ports, applies a theme edit, verifies a new start timestamp and HTTP readiness, waits out the restart cooldown and restores the previous YAML. It checks creation of both recovery snapshots. Expect about 80 seconds. The cleanup targets only the randomly named test services and network.
 
 ### Application icons
 
@@ -186,5 +186,7 @@ The client form shows standard scopes, provider-defined scopes and any other val
 **Clear logs** resets the panel's live events, exports and log-based statistics for everyone after confirmation. The action applies across filters. It leaves the original source and audit history intact. Other sessions pick up the reset on their next refresh. The panel restores its position from the audit entry on startup. A new or truncated source file is read from the beginning of its available tail.
 
 Live Logs shows 40 records per page, newest first. Search includes the redacted metadata. Export includes all matching records in the current tail. Expand **Event details** to inspect and copy one JSON record. The viewer holds updates while reading older pages, scrolling down, selecting text or inspecting details. Close details and return to the top of the newest page to resume. Switching privacy mode clears the search and fetches a fresh tail.
+
+For editors and administrators, **Event details** links to up to three candidate access rules in configuration order. The links use exact and wildcard domains from the current configuration or draft. A host match alone cannot identify which rule decided the original request. Use **Simulate request** to review the inputs and evaluate rule order and other conditions.
 
 The API's `client` value comes from `oidc_client_id`, `client_id` or `clientId` when supplied. If those fields are missing, the parser also recognizes a quoted `client with id` in the message or error text. Extra fields are in `metadata`. “Not reported” means the record has no usable client identifier. Admin audit entries describe configuration actions and may have no client association. The viewer preserves the existing source limits of 3,000 lines and, for files, the last 2 MiB. Multiline strings within a record are preserved. Separate physical lines remain separate events.
