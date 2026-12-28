@@ -221,72 +221,148 @@ export function compareSimulations(saved, disk, proposed) {
     })
     .sort((a, b) => b.changed - a.changed || b.mismatch - a.mismatch || b.inconclusive - a.inconclusive)
 }
-export function simulate(d, request) {
-  try {
-    const result = evaluateRules(d, request)
-    if (policies.has(result.policy)) return result
-  } catch {
-    // A malformed or unsupported condition must never look like an ordinary fallthrough.
+export function simulate(d, request = {}) {
+  const trace = []
+  const finish = (result) => (request?.explain === true ? { ...result, trace } : result)
+  const inconclusive = { inconclusive: true }
+  const { domain, method, subject = '', ip, resource = '/', query = '' } = request || {}
+  if (
+    !domain ||
+    typeof domain !== 'string' ||
+    (ip && !isIP(ip)) ||
+    ![subject, resource, query].every((v) => typeof v === 'string') ||
+    !Array.isArray(rules(d))
+  ) {
+    return finish({
+      ...inconclusive,
+      ...(request?.explain === true && { reason: 'Check the request domain, IP, path, subject and rules.' }),
+    })
   }
-  return { inconclusive: true }
-}
-function evaluateRules(d, { domain, method, subject = '', ip, resource = '/', query = '' }) {
-  if (!domain || (ip && !isIP(ip))) throw Error('Invalid request')
   const params = new URLSearchParams(query)
   const subjects = new Set(subject.split(',').map((x) => x.trim()))
+  let result
   for (const [index, r] of rules(d).entries()) {
-    if (array(r.domain).some((x) => x.includes('{{') || (x.includes('*') && !/^\*(\.[^*]+)?$/.test(x))))
-      throw Error('Unsupported domain')
-    if (!domainMatch(r, domain)) continue
-    if (array(r.domain_regex).some((x) => /\(\?P?<(user|group)>/.test(x)))
-      throw Error('Unsupported identity capture')
-    if (Object.keys(r).some((key) => !supported.has(key))) throw Error('Unsupported condition')
-    if (r.methods && !array(r.methods).includes(method)) continue
-    if (r.resources && !array(r.resources).some((x) => regex(x, resource))) continue
-    if (r.subject) {
-      const groups = array(r.subject)
-      if (groups.flat().some((s) => typeof s !== 'string' || !/^(user|group):.+/.test(s) || s.includes('{{')))
-        throw Error('Unsupported subject')
-      if (!groups.some((group) => [group].flat().every((s) => subjects.has(s)))) continue
+    let condition = 'rule'
+    const record = (status, reason) => trace.push({ index, status, condition, reason })
+    const unknown = (reason) => {
+      record('inconclusive', reason)
+      result = inconclusive
     }
-    if (r.networks && !isIP(ip)) throw Error('Missing IP')
-    if (
-      r.networks &&
-      !array(r.networks).some((n) => {
-        const list = d.access_control.networks?.find((item) => item.name === n)
-        return (list?.networks || [n]).some((range) => ipMatch(ip, range))
-      })
-    )
-      continue
-    if (
-      r.query &&
-      !r.query.some((group) =>
-        [group].flat().every((condition) => {
-          const { key, operator = 'equal', value } = condition
-          if (!key || Object.keys(condition).some((k) => !['key', 'operator', 'value'].includes(k)))
-            throw Error('Unsupported query condition')
-          const values = params.getAll(key)
-          switch (operator) {
-            case 'present':
-              return params.has(key)
-            case 'absent':
-              return !params.has(key)
-            case 'equal':
-              return values.includes(String(value))
-            case 'not equal':
-              return !values.includes(String(value))
-            case 'pattern':
-              return values.some((v) => regex(value, v))
-            default:
-              throw Error('Unsupported query operator')
-          }
-        }),
+    const miss = (reason) => record('miss', reason)
+    if (result) {
+      record(
+        'skipped',
+        result.inconclusive ? 'An earlier match is uncertain' : 'Rule ' + (result.index + 1) + ' matched',
       )
-    )
       continue
-    return { index, policy: r.policy }
+    }
+    try {
+      condition = 'domain'
+      if (array(r.domain).some((x) => x.includes('{{') || (x.includes('*') && !/^\*(\.[^*]+)?$/.test(x)))) {
+        unknown('Unsupported domain pattern')
+        continue
+      }
+      if (!domainMatch(r, domain)) {
+        miss('Domain does not match')
+        continue
+      }
+      condition = 'domain_regex'
+      if (array(r.domain_regex).some((x) => /\(\?P?<(user|group)>/.test(x))) {
+        unknown('Identity capture cannot be evaluated locally')
+        continue
+      }
+      if (Object.keys(r).some((key) => !supported.has(key))) {
+        condition = 'rule'
+        unknown('Rule contains an unsupported condition')
+        continue
+      }
+      condition = 'methods'
+      if (r.methods && !method) {
+        unknown('Provide the HTTP method')
+        continue
+      }
+      if (r.methods && !array(r.methods).includes(method)) {
+        miss('HTTP method does not match')
+        continue
+      }
+      condition = 'resources'
+      if (r.resources && !resource) {
+        unknown('Provide the request path')
+        continue
+      }
+      if (r.resources && !array(r.resources).some((x) => regex(x, resource))) {
+        miss('Path does not match a resource pattern')
+        continue
+      }
+      condition = 'subject'
+      if (r.subject) {
+        const groups = array(r.subject)
+        if (
+          groups.flat().some((s) => typeof s !== 'string' || !/^(user|group):.+/.test(s) || s.includes('{{'))
+        ) {
+          unknown('Unsupported subject expression')
+          continue
+        }
+        const missing = groups.map((group) => [group].flat().filter((s) => !subjects.has(s)))
+        if (!missing.some((group) => !group.length)) {
+          miss('Missing subject · ' + missing.map((group) => group.join(' and ')).join(' or '))
+          continue
+        }
+      }
+      condition = 'networks'
+      if (r.networks && !isIP(ip)) {
+        unknown('Provide a client IP to test this network')
+        continue
+      }
+      if (
+        r.networks &&
+        !array(r.networks).some((n) => {
+          const list = d.access_control.networks?.find((item) => item.name === n)
+          return (list?.networks || [n]).some((range) => ipMatch(ip, range))
+        })
+      ) {
+        miss('Client IP is outside the configured networks')
+        continue
+      }
+      condition = 'query'
+      if (r.query && !r.query.some((group) => [group].flat().every((item) => queryMatches(item, params)))) {
+        miss('Query conditions do not match')
+        continue
+      }
+      condition = 'policy'
+      if (!policies.has(r.policy)) {
+        unknown('Missing or unknown policy')
+        continue
+      }
+      record('match', 'All conditions matched → ' + r.policy)
+      result = { index, policy: r.policy }
+    } catch {
+      unknown('Invalid or unsupported ' + condition + ' condition')
+    }
   }
-  return { index: -1, policy: d.access_control?.default_policy ?? 'deny' }
+  const fallback = d.access_control?.default_policy ?? 'deny'
+  return finish(result || (policies.has(fallback) ? { index: -1, policy: fallback } : inconclusive))
+}
+
+function queryMatches(condition, params) {
+  const { key, operator = 'equal', value } = condition
+  if (!key || Object.keys(condition).some((k) => !['key', 'operator', 'value'].includes(k)))
+    throw Error('Unsupported query condition')
+  const values = params.getAll(key)
+  switch (operator) {
+    case 'present':
+      return params.has(key)
+    case 'absent':
+      return !params.has(key)
+    case 'equal':
+      return values.includes(String(value))
+    case 'not equal':
+      return !values.includes(String(value))
+    case 'pattern':
+      return values.some((v) => regex(value, v))
+    default:
+      throw Error('Unsupported query operator')
+  }
 }
 const sections = new Set(
   'theme server log telemetry totp webauthn duo_api ntp identity_validation authentication_backend password_policy access_control session regulation storage notifier identity_providers certificates_directory default_redirection_url second_factor startup_checks definitions privacy_policy webauthn experimental'.split(
@@ -300,6 +376,7 @@ export function risks(d, old = {}, hosts = []) {
     return [
       {
         level: 'block',
+        code: 'config.invalid',
         message: 'Invalid configuration type, URL or regular expression. Check YAML Studio.',
       },
     ]
@@ -307,7 +384,22 @@ export function risks(d, old = {}, hosts = []) {
 }
 function inspect(d, old, hosts) {
   const result = []
-  const add = (level, message, path) => result.push({ level, message, ...(path && { path }) })
+  const add = (level, message, path, code) => {
+    const [section, group] = path || []
+    const key = path?.at(-1)
+    const category =
+      section === 'identity_providers' && group === 'oidc'
+        ? 'oidc'
+        : section === 'access_control'
+          ? 'rule'
+          : 'config'
+    result.push({
+      level,
+      message,
+      code: code || [category, key || 'general', level].join('.'),
+      ...(path && { path }),
+    })
+  }
   const block = (m, path) => add('block', m, path),
     warn = (m, path) => add('critical', m, path)
   for (const name of Object.keys(d))
@@ -316,6 +408,37 @@ function inspect(d, old, hosts) {
   for (const [i, c] of clients(d).entries()) {
     const field = (key) => ['identity_providers', 'oidc', 'clients', i, key]
     const id = c.client_id
+    const flag = (key, code, message) =>
+      add('warning', (id || 'Client ' + (i + 1)) + ' · ' + message, field(key), 'oidc.' + code)
+    const callbacks = array(c.redirect_uris)
+    if (new Set(callbacks).size !== callbacks.length)
+      flag('redirect_uris', 'duplicate_uri', 'Remove duplicate callback URIs.')
+    if (
+      new Set(callbacks.map((uri) => String(uri).toLowerCase().replace(/\/$/, ''))).size <
+      new Set(callbacks).size
+    )
+      flag(
+        'redirect_uris',
+        'similar_uri',
+        'Check callback capitalization and trailing slashes. Matching is exact.',
+      )
+    if (
+      (c.public && c.token_endpoint_auth_method && c.token_endpoint_auth_method !== 'none') ||
+      (!c.public && c.token_endpoint_auth_method === 'none')
+    )
+      flag(
+        'token_endpoint_auth_method',
+        'auth_method',
+        'Check token endpoint authentication against the client type.',
+      )
+    if (
+      c.claims_policy &&
+      c.claims_policy !== 'default' &&
+      !Object.hasOwn(d.identity_providers.oidc.claims_policies || {}, c.claims_policy)
+    )
+      flag('claims_policy', 'claims_policy', 'Check that the provider defines this claims policy.')
+    if (['id', 'secret', 'description', 'userinfo_signing_algorithm'].some((key) => Object.hasOwn(c, key)))
+      flag('client_id', 'legacy', 'Check legacy client keys in YAML against the current Authelia schema.')
     if (!id || ids.has(id)) block('Missing or duplicate client ID', field('client_id'))
     ids.add(id)
     if (c.client_secret?.match?.(/^\$2[aby]\$(0\d|1[01])\$/))
@@ -327,6 +450,42 @@ function inspect(d, old, hosts) {
       block(id + ' needs a list of grant types', field('grant_types'))
       continue
     }
+    const scopes = array(c.scopes)
+    if (scopes.length && grants.includes('authorization_code') && !scopes.includes('openid'))
+      flag(
+        'scopes',
+        'missing_openid',
+        'OIDC sign-in requires the openid scope. Verify this is an OAuth-only client.',
+      )
+    if (
+      scopes.some((scope) => ['offline', 'offline_access'].includes(scope)) &&
+      !grants.includes('refresh_token')
+    )
+      flag('scopes', 'refresh', 'Check whether offline access needs a refresh_token grant.')
+    if (
+      grants.includes('client_credentials') &&
+      (c.public || scopes.some((v) => ['openid', 'offline', 'offline_access'].includes(v)))
+    )
+      flag(
+        'grant_types',
+        'machine',
+        'Client credentials require a confidential client without sign-in or offline scopes.',
+      )
+    if (
+      grants.includes('authorization_code') &&
+      c.response_types &&
+      !array(c.response_types).some((t) => t.split(' ').includes('code'))
+    )
+      flag('response_types', 'missing_code', 'Include a code response for the authorization code flow.')
+    if (
+      !grants.includes('implicit') &&
+      array(c.response_types).some((t) => t.split(' ').some((v) => ['id_token', 'token'].includes(v)))
+    )
+      flag(
+        'response_types',
+        'implicit',
+        'Review token responses without an implicit grant. Prefer the code flow with S256.',
+      )
     if (grants.some((g) => ['authorization_code', 'implicit'].includes(g)) && !c.redirect_uris?.length)
       block(id + ' needs a redirect URI', field('redirect_uris'))
     for (const uri of c.redirect_uris || []) {
@@ -399,7 +558,24 @@ function inspect(d, old, hosts) {
           r.domain &&
           array(r.domain).every((v) => array(p.domain).some((x) => matches(x, v))),
       )
-    if (shadow !== -1) add('warning', label + ' shadowed by rule ' + (shadow + 1), field('domain'))
+    if (shadow !== -1)
+      add('warning', label + ' shadowed by rule ' + (shadow + 1), field('domain'), 'rule.shadow')
+    else {
+      const overlap = rules(d)
+        .slice(0, i)
+        .findIndex(
+          (p) =>
+            array(p.domain).some((a) => array(r.domain).some((b) => matches(a, b) || matches(b, a))) ||
+            array(p.domain_regex).some((x) => array(r.domain_regex).includes(x)),
+        )
+      if (overlap !== -1)
+        add(
+          'warning',
+          label + ' overlaps rule ' + (overlap + 1) + '. Check conditions and order.',
+          field(r.domain ? 'domain' : 'domain_regex'),
+          'rule.overlap',
+        )
+    }
   }
   if (d.access_control?.default_policy === 'deny')
     for (const host of hosts.filter(Boolean))
