@@ -6,11 +6,11 @@ A separate Compose project for one Authelia installation. Start with [deployment
 
 These screenshots use fictional applications and simulated sign-in events. Select an image to view it at 1920 × 1080.
 
-[![Overview showing instance health, 24 hours of authentication activity and recent events](docs/screenshots/overview.png)](docs/screenshots/overview.png)
+[![Overview showing instance health, 24 hours of authentication activity and favorite applications](docs/screenshots/overview.png)](docs/screenshots/overview.png)
 
 | OIDC Clients | Access Control | Live Logs |
 | --- | --- | --- |
-| [![Registered clients, redirect URIs and PKCE requirements](docs/screenshots/oidc-clients.png)](docs/screenshots/oidc-clients.png) | [![A simulated wiki request matching a two-factor rule](docs/screenshots/access-simulation.png)](docs/screenshots/access-simulation.png) | [![Authentication events with severity filters and private mode enabled](docs/screenshots/live-logs.png)](docs/screenshots/live-logs.png) |
+| [![Registered clients, redirect URIs and PKCE requirements](docs/screenshots/oidc-clients.png)](docs/screenshots/oidc-clients.png) | [![A simulated wiki request matching a two-factor rule](docs/screenshots/access-simulation.png)](docs/screenshots/access-simulation.png) | [![Expanded authentication event with links to candidate rules and client diagnostics](docs/screenshots/live-logs.png)](docs/screenshots/live-logs.png) |
 
 ## Run the public images
 
