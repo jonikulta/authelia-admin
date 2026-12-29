@@ -4,6 +4,8 @@
 
 In **Pending changes**, preview undo or redo before confirming. The panel retains up to ten prior staged revisions per operator. A new edit clears redo. Undoing the first edit clears the draft and keeps redo available while the disk revision matches. Applying or discarding clears the history.
 
+Choose **Ignore** beside a warning in **Pending changes** or preflight to collapse it in future reviews for your account in this browser. Expand **Ignored warnings** and choose **Unignore** to show it again. Checks still run. Critical findings and blockers always appear, and snapshot restores and independent approvals show all warnings.
+
 If disk files change, open **Reconcile draft**. Review disk changes and staged edits against the encrypted original. The panel combines separate mapping edits, matches OIDC clients by unique ID and asks you to resolve competing changes. Concurrent edits to an ordered rule list require choosing one entire list. If both edits matter, stage one list and reapply the other changes in the rule editor. Inspect ordering, comments and formatting. Cancel to leave the draft intact. Confirming starts a new undo history based on current disk files. Run validation and normal review before applying.
 
 Drafts created before the panel began saving original files cannot be reconciled automatically. Record the desired edits from YAML Studio, discard the stale draft and recreate the edits against the current files. Never copy masked tokens across sessions.

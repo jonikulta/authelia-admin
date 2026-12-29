@@ -32,6 +32,24 @@ test('rule trace explains misses, winner, skipped rules and default fallback', (
   assert.ok(codes.includes('rule.shadow'))
 })
 
+test('ignored warnings match the same rule pair across unrelated edits', () => {
+  const data = {
+    access_control: {
+      rules: [
+        { domain: '*.example.org', policy: 'deny' },
+        { domain: 'wiki.example.org', policy: 'one_factor' },
+      ],
+    },
+  }
+  const warning = () => risks(data).find((row) => row.code === 'rule.shadow').warningId
+  const id = warning()
+  assert.ok(id)
+  data.theme = 'dark'
+  assert.equal(warning(), id)
+  data.access_control.rules[1].domain = 'cloud.example.org'
+  assert.notEqual(warning(), id)
+})
+
 test('incomplete simulations do not fall through to a permissive policy', () => {
   for (const [condition, key] of [
     [{ networks: ['10.0.0.0/8'] }, 'networks'],

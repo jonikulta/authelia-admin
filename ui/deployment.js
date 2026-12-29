@@ -119,23 +119,62 @@ export function deployment({ api, load, openField, getState }) {
     <div class="actions"><button data-do="close">Cancel</button><button class="primary" data-do="undo" data-id="${h(ticket)}">Undo last change</button></div></div>`,
     )
   }
-  function reviewHTML(
-    { checks, diff, ticket, phrase, simulations, submit, submission },
-    validate,
-    restore = false,
-  ) {
+  function showFindings(checks, readOnly) {
+    const panel = $('#review-findings')
+    const key = 'authelia-admin-ignored-warnings-' + getState().user
+    function saved() {
+      try {
+        const ids = JSON.parse(localStorage.getItem(key))
+        if (Array.isArray(ids)) return new Set(ids)
+      } catch {}
+      return new Set()
+    }
+    function render(ignored, expanded = false) {
+      const visible = [],
+        hidden = []
+      checks.forEach((c, i) => {
+        const canIgnore = !readOnly && c.level === 'warning' && c.warningId
+        const muted = canIgnore && ignored.has(c.warningId)
+        const rows = muted ? hidden : visible
+        rows.push(`<div class="risk finding ${c.level}">
+          ${icon(c.level === 'ok' ? 'CircleCheck' : 'TriangleAlert')}<span>${h(c.message)}</span>
+          ${!readOnly && c.path ? `<button data-finding="${i}">Go to field</button>` : ''}
+          ${canIgnore ? `<button data-ignore="${i}">${muted ? 'Unignore' : 'Ignore'}</button>` : ''}
+        </div>`)
+      })
+      panel.innerHTML =
+        visible.join('') +
+        (hidden.length
+          ? `<details ${expanded ? 'open' : ''}>
+        <summary>Ignored warnings (${hidden.length})</summary>
+        <div class="stack">${hidden.join('')}</div></details>`
+          : '')
+      for (const button of panel.querySelectorAll('[data-finding]')) {
+        button.onclick = () => openField(checks[button.dataset.finding].path)
+      }
+      for (const button of panel.querySelectorAll('[data-ignore]')) {
+        button.onclick = () => {
+          const id = checks[button.dataset.ignore].warningId
+          const next = saved()
+          if (ignored.has(id)) next.delete(id)
+          else next.add(id)
+          try {
+            localStorage.setItem(key, JSON.stringify([...next]))
+          } catch {
+            return toast('Could not save ignored warnings in this browser.')
+          }
+          render(next, panel.querySelector('details')?.open)
+        }
+      }
+    }
+    render(readOnly ? new Set() : saved())
+  }
+  function reviewHTML({ diff, ticket, phrase, simulations, submit, submission }, validate, restore = false) {
     return `<div class="stack">
  ${submission ? '<strong>Submitted by ' + h(submission.user) + ' · ' + h(submission.note) + '</strong>' : ''}
  ${getState().canRedo && !restore ? '<button data-do="version-redo">Redo change</button>' : ''}
  ${getState().canUndo && !restore ? '<div class="actions"><button data-do="undo-preview">' + icon('History') + 'Undo last change</button></div>' : ''}
- ${checks
-   .map(
-     (c, i) => `<div class="risk finding ${c.level}">
-   ${icon(c.level === 'ok' ? 'CircleCheck' : 'TriangleAlert')}<span>${h(c.message)}</span>
-   ${!restore && c.path ? `<button data-finding="${i}">Go to field</button>` : ''}
- </div>`,
-   )
-   .join('')}
+ <div id="review-findings" class="stack"></div>
  ${simulationResults(simulations, h)}
  ${diffHTML(diff)}
  ${ticket ? `<form id="apply" class="stack sticky"><label>Change note (optional, recorded in audit)<input name="note" maxlength="240"></label><label class="row"><input type="checkbox" required>I reviewed the diff and ${submit ? 'request independent approval.' : 'approve restarting Authelia.'}</label>${phrase ? '<label>Type <code>' + h(phrase) + '</code> to confirm<input autocomplete="off" required name="phrase"></label>' : ''}<button class="danger">${icon('RotateCw')}${submit ? 'Submit for approval' : 'Apply & restart'}</button></form>` : validate && getState().role === 'administrator' ? '<button data-do="review" class="primary">Review restart</button>' : ''}</div>`
@@ -155,9 +194,7 @@ export function deployment({ api, load, openField, getState }) {
       op === 'validate' ? 'Configuration check' : id ? 'Restore snapshot' : 'Review restart',
       reviewHTML(result, op === 'validate', !!id || !!submission),
     )
-    for (const button of dialog.querySelectorAll('[data-finding]')) {
-      button.onclick = () => openField(result.checks[button.dataset.finding].path)
-    }
+    showFindings(result.checks, !!id || !!submission)
     if (result.ticket)
       $('#apply').onsubmit = async (e) => {
         e.preventDefault()

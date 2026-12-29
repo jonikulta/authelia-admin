@@ -1,4 +1,5 @@
 import YAML from 'yaml'
+import { hash } from './store.js'
 import { RE2JS } from 're2js'
 import { BlockList, isIP } from 'node:net'
 import { createHmac, randomBytes } from 'node:crypto'
@@ -384,7 +385,7 @@ export function risks(d, old = {}, hosts = []) {
 }
 function inspect(d, old, hosts) {
   const result = []
-  const add = (level, message, path, code) => {
+  const add = (level, message, path, code, context) => {
     const [section, group] = path || []
     const key = path?.at(-1)
     const category =
@@ -398,6 +399,7 @@ function inspect(d, old, hosts) {
       message,
       code: code || [category, key || 'general', level].join('.'),
       ...(path && { path }),
+      ...(level === 'warning' && { warningId: hash(JSON.stringify([code, path, message, context])) }),
     })
   }
   const block = (m, path) => add('block', m, path),
@@ -559,7 +561,10 @@ function inspect(d, old, hosts) {
           array(r.domain).every((v) => array(p.domain).some((x) => matches(x, v))),
       )
     if (shadow !== -1)
-      add('warning', label + ' shadowed by rule ' + (shadow + 1), field('domain'), 'rule.shadow')
+      add('warning', label + ' shadowed by rule ' + (shadow + 1), field('domain'), 'rule.shadow', [
+        rules(d)[shadow],
+        r,
+      ])
     else {
       const overlap = rules(d)
         .slice(0, i)
@@ -574,6 +579,7 @@ function inspect(d, old, hosts) {
           label + ' overlaps rule ' + (overlap + 1) + '. Check conditions and order.',
           field(r.domain ? 'domain' : 'domain_regex'),
           'rule.overlap',
+          [rules(d)[overlap], r],
         )
     }
   }

@@ -32,14 +32,14 @@ jobs:
       - uses: docker/setup-buildx-action@v3
       - name: Build panel and control images
         run: |
-          docker buildx build --platform linux/${{ matrix.arch }} --load --target panel --build-arg ADMIN_VERSION=0.2.3 -t authelia-admin:0.2.3 .
-          docker buildx build --platform linux/${{ matrix.arch }} --load --target control --build-arg ADMIN_VERSION=0.2.3 -t authelia-control:0.2.3 .
+          docker buildx build --platform linux/${{ matrix.arch }} --load --target panel --build-arg ADMIN_VERSION=0.2.4 -t authelia-admin:0.2.4 .
+          docker buildx build --platform linux/${{ matrix.arch }} --load --target control --build-arg ADMIN_VERSION=0.2.4 -t authelia-control:0.2.4 .
       - name: Check matching Authelia validator
         run: |
-          docker run --rm authelia-admin:0.2.3 authelia config validate --help
-          docker run --rm -e VALIDATOR=/usr/local/bin/authelia -v "$PWD:/app" -w /app authelia-admin:0.2.3 node --test --test-name-pattern='installed Authelia' test/validator.test.js
+          docker run --rm authelia-admin:0.2.4 authelia config validate --help
+          docker run --rm -e VALIDATOR=/usr/local/bin/authelia -v "$PWD:/app" -w /app authelia-admin:0.2.4 node --test --test-name-pattern='installed Authelia' test/validator.test.js
       - name: Exercise isolated container lifecycle
         env:
-          AUTHELIA_ADMIN_IMAGE: authelia-admin:0.2.3
-          AUTHELIA_CONTROL_IMAGE: authelia-control:0.2.3
+          AUTHELIA_ADMIN_IMAGE: authelia-admin:0.2.4
+          AUTHELIA_CONTROL_IMAGE: authelia-control:0.2.4
         run: python3 test/staging.py
